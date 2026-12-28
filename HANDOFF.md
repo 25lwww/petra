@@ -1,7 +1,7 @@
 # HANDOFF — Petra v0.4.0 + 人升系统
 
 - 日期：2026-12-28
-- 上游基线：`ks-kbl/petra v0.4.0`（commit `d5f0e894f7f4a64ef1b41eaa098f64990c5006ab`）
+- 上游基线：`ks-kbl/petra v0.4.0` + master 37 个提交（`251fead39d`，2026-12-22，已合并进 `life-system`）
 - 上一基线：`Wumiu/Petra v0.3.6`（全部功能已重新移植到 0.4.0）
 - 状态：功能已适配；`tsc` / 全部 `test:*` / `vite build` 通过；`cargo check --lib` 结果见第 4 节
 - 运行：`npm install` → `npm run tauri dev`
@@ -135,6 +135,7 @@ updater endpoint 保留 0.4.0 的真实地址，不再使用百度占位。
 | `[vite:esbuild-transpile] remove ...\Temp\esbuild-xxx: Access is denied` | 安全软件锁住系统临时目录里的 esbuild 临时文件 | `scripts/with-local-temp.mjs` 把 `TEMP/TMP` 指到 `Petra/.build-tmp` 再跑 vite；`npm run dev/build` 已自动使用 |
 | `resource path 'dlls' doesn't exist` | 缺少 sherpa-onnx DLL 资源 | 已执行 `scripts/fetch-sherpa.ps1` 等价下载：DLL 在 `src-tauri/dlls/`，预编译库在 `~/petra-sherpa/prebuilt/sherpa-onnx-v1.12.9-win-x64-shared/` |
 | bindgen 找不到 libclang | 未设 `LIBCLANG_PATH` | `src-tauri/.cargo/config.toml` 写死本机 IDA 的 libclang 目录（换机器需改成自己的路径） |
+| 新版上游 `libsqlite3-sys` 的 sqlite3.c 也报 D8050 | `src-tauri/Cargo.toml` 追加 `[profile.dev.package."*"] debug = false`（仅关依赖调试信息，应用自身仍可调试） |
 | 链接报 `SherpaOnnx*` unresolved external | `SHERPA_LIB_PATH` 指到了 `lib/` 子目录 | 应为解压根目录（其下含 `lib/`）：`...\sherpa-onnx-v1.12.9-win-x64-shared`，已写入 config |
 | release 打包最后报 `A public key has been found, but no private key` | `createUpdaterArtifacts: true` 但本地无签名私钥 | `tauri.conf.json` 改为 `createUpdaterArtifacts: false`（本地构建不产更新签名；要发布更新时再打开并设置 `TAURI_SIGNING_PRIVATE_KEY`） |
 

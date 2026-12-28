@@ -530,6 +530,7 @@ code{font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var
 
   /** 把还没发出去的补丁立刻发一遍（页面要关了/要刷新了，走 keepalive 保证发得出去） */
   function flushPendingPatches() {
+    void flushVoiceSettings().catch(() => {});
     if (!pendingPatches.size) return;
     const patch = {};
     for (const [path, value] of pendingPatches) {
@@ -699,7 +700,11 @@ code{font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var
           fields: [
             { type: "note", text: "人设请在人设页签中填写" },
             { path: "assistant.nickname", label: "对你的称呼", type: "text", placeholder: "留空则统一用「你」；填了就是固定称呼，不会随便换" },
-            { path: "assistant.outputLanguage", label: "回复语言", type: "select", options: "languages" },
+            {
+              path: "assistant.thinkMode", label: "回复前先想一下", type: "select",
+              options: [["off", "关（最快）"], ["brief", "想一句（默认）"], ["deep", "认真想（最慢，也最不容易敷衍）"]],
+              desc: "先用一次便宜的小请求让它列出要点，再正式回。代价是多一次调用、慢 1~3 秒，换来不抢答、不敷衍",
+            },
             { path: "assistant.greetInterval", label: "主动问候间隔", type: "number", min: 1, max: 1440, unit: "分钟" },
             { path: "assistant.autoScreen", label: "指到屏幕就自动截一张", type: "switch", desc: "你说「这个 / 看这个 / 屏幕上」这类指代时，自动附一张当前截图（约 1~2k token），省掉模型先问一次" },
               { path: "assistant.inputIdleHideSec", label: "输入框空闲收起", type: "number", min: 0, max: 600, unit: "秒（0 = 不收起）" },
@@ -759,14 +764,84 @@ code{font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var
       cards: [
         {
           title: "语音朗读", desc: "Key保存在本地，填写时面板不显示，填写后覆盖原设置",
-          fields: [
-            { type: "video", label: "看视频：怎么配置音色", url: "https://www.bilibili.com/video/BV1jsH464EMV/?vd_source=3209f4bd9932af82549a8ed8b43e4e99", thanks: "喜欢的话记得三联喵，谢谢喵～" },
-            { path: "tts.enabled", label: "开启朗读", type: "switch" },
-            { path: "tts.speakerId", label: "音色 ID", type: "text", placeholder: "必填：火山控制台 → 声音复刻 → 音色管理里的 Speaker ID", desc: "留空不会出声：火山没有「默认音色」，必须自己复刻一个音色并把 ID 填在这里" },
-            { type: "secret", key: "tts", label: "语音朗读 Key", desc: "填写时面板不显示，填写后覆盖原设置" },
-            { path: "tts.enhanced", label: "增强语气", type: "switch", desc: "开启后 AI 会按自己这条回复的情绪调语气（开心上扬、难过放低、生气略快…），语速语调、用哪种方式都由它自己决定，你不用调。用的是火山声音复刻 2.0 的表现力增强版，官方提示这一档「存在效果抽卡」——同一句多次合成效果可能不一样，觉得忽好忽坏就关掉" },
-            { type: "actions", items: [{ id: "tts-test", label: "试听一句" }] },
-          ],
+          // 字段按供应商现算：火山和百炼是两套完全不同的配置，
+          // 摊在一起只会让人不知道哪个该填（切供应商时整组换掉）
+          fields: () => {
+            const tts = ((state.settings || {}).tts) || {};
+            const provider = tts.provider === "aliyun" ? "aliyun" : "volc";
+            const model = tts.aliyunModel || "cosyvoice-v3.5-flash";
+            const slot = voiceSlotFor(tts);
+            const head = [
+              { type: "video", label: "看视频：怎么配置音色", url: "https://www.bilibili.com/video/BV1jsH464EMV/?vd_source=3209f4bd9932af82549a8ed8b43e4e99", thanks: "喜欢的话记得三联喵，谢谢喵～" },
+              { path: "tts.enabled", label: "开启朗读", type: "switch" },
+              {
+                path: "tts.ssmlBreath", label: "按标点换气（百炼）", type: "switch",
+                desc: "只在阿里云朗读的句内补自然气口；不会在逗号处截断，也不会在句末重复停顿。方言交给音色本身处理",
+              },
+              {
+                path: "tts.syncBubble", label: "文字跟语音同步", type: "switch",
+                desc: "开：先等语音准备好，整段文字一次性出现（方言和普通话对照一起出），说完才消失；关：文字边生成边显示，语音后到",
+              },
+              {
+                path: "tts.provider", label: "语音供应商", type: "select",
+                options: [["volc", "火山引擎（声音复刻）"], ["aliyun", "阿里云 CosyVoice"]],
+                desc: "切换时会恢复各自的音色和语言；没配过的音色留空，两家 Key 分开保存",
+              },
+            ];
+            const langField = {
+              path: "assistant.outputLanguage", voiceSlot: slot,
+              label: "回复与朗读语言",
+              type: "select",
+              emptyLabel: "自动（跟随用户）",
+              options: () => voiceLangList(model),
+              desc: "选什么，她就用什么说话——文字和朗读一起。选方言，回复会带这个方言的口吻，朗读也走这个口音。只列当前模型能念的",
+            };
+            const tasteAction = { type: "actions", items: [{ id: "tts-test", label: "试听一句" }] };
+            if (provider === "aliyun") {
+              return [
+                ...head,
+                {
+                  path: "tts.aliyunModel", label: "模型", type: "select",
+                  options: state.meta.voiceModels || [["cosyvoice-v3.5-flash", "cosyvoice-v3.5-flash"]],
+                  desc: "不同模型能念的语言和方言不一样，下面的语言列表会跟着换",
+                },
+                {
+                  path: "tts.aliyunHost", label: "接口地址（API Host）", type: "text",
+                  placeholder: "https://xxx.cn-beijing.maas.aliyuncs.com",
+                  desc: "百炼控制台右上角「业务空间」弹窗里那行 API Host（域名里带业务空间 ID，所以必须自己填）。API-KEY 页那串 …/compatible-mode/v1 的 Base URL 粘进来也行，会自动截到域名。只有华北2（北京）支持 v3.5",
+                },
+                { type: "secret", key: "tts", voiceProvider: "aliyun", label: "语音朗读 Key（百炼）", desc: "填写时面板不显示，填写后覆盖原设置" },
+                {
+                  path: "tts.speakerId", voiceSlot: slot, label: "音色 ID（voice_id）", type: "text",
+                  placeholder: "未配置当前模型的音色 ID",
+                  desc: "复刻音色只适用于创建时选的模型。填好后，切回来会恢复；也可以在下方为当前模型复刻",
+                },
+                {
+                  type: "voiceclone",
+                  label: "没有音色？上传一段音频自动复刻",
+                  desc: "支持 WAV / MP3 / M4A，5~60 秒（推荐 10~20 秒），≤10MB；要正常语速的说话录音，别带背景音乐和第二个人声。创建音色免费，只有合成才计费",
+                },
+                langField,
+                {
+                  path: "tts.dialectGloss", label: "方言下面显示普通话对照", type: "switch",
+                  desc: "选了方言时，气泡里多一行普通话意思，方便听不懂/看不懂时对照。只显示，不朗读，也不进聊天记录",
+                },
+                {
+                  path: "tts.enhanced", label: "增强语气", type: "switch",
+                  desc: "开启后 AI 会按自己这条回复的情绪调语气（开心上扬、难过放低、生气略快…），具体怎么说由它自己决定，你不用调；关掉就只有语速这一项跟着情绪走。方言不受这个开关影响，选了就按方言念",
+                },
+                tasteAction,
+              ];
+            }
+            return [
+              ...head,
+              { path: "tts.speakerId", voiceSlot: slot, label: "音色 ID", type: "text", placeholder: "未配置火山的音色 ID", desc: "留空不会出声：火山没有「默认音色」，必须自己复刻一个音色并把 ID 填在这里" },
+              { type: "secret", key: "tts", voiceProvider: "volc", label: "语音朗读 Key（火山）", desc: "填写时面板不显示，填写后覆盖原设置" },
+              langField,
+              { path: "tts.enhanced", label: "增强语气", type: "switch", desc: "开启后 AI 会按自己这条回复的情绪调语气（开心上扬、难过放低、生气略快…），语速语调、用哪种方式都由它自己决定，你不用调。用的是火山声音复刻 2.0 的表现力增强版，官方提示这一档「存在效果抽卡」——同一句多次合成效果可能不一样，觉得忽好忽坏就关掉" },
+              tasteAction,
+            ];
+          },
         },
         { title: "语音自检", desc: "", type: "ttsprobe" },
         {
@@ -862,7 +937,34 @@ code{font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var
   ];
 
   // ---------- 渲染 ----------
+  /** 读音频时长（秒）；读不出来返回 0，交给服务端判 */
+  function readAudioDuration(file) {
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(file);
+      const a = new Audio();
+      a.preload = "metadata";
+      a.onloadedmetadata = () => {
+        const d = a.duration;
+        URL.revokeObjectURL(url);
+        resolve(Number.isFinite(d) ? d : 0);
+      };
+      a.onerror = () => { URL.revokeObjectURL(url); resolve(0); };
+      a.src = url;
+    });
+  }
+
+  /** 当前语音配置能念哪些语言（供应商 + 模型共同决定） */
+  function voiceLangList(model) {
+    const all = (state.meta || {}).voiceLanguages || {};
+    const provider = (((state.settings || {}).tts || {}).provider === "aliyun") ? "aliyun" : "volc";
+    if (provider !== "aliyun") return all.volc || [];
+    return all[model || (((state.settings || {}).tts || {}).aliyunModel) || "cosyvoice-v3.5-flash"]
+      || all["cosyvoice-v3.5-flash"] || [];
+  }
+
   function optionsOf(spec) {
+    // 选项可以现算（比如"当前模型能念哪些语言"要跟着另一个字段变）
+    if (typeof spec.options === "function") return spec.options() || [];
     if (spec.options === "providers") {
       const ps = (state.meta.providers || []);
       return ps.map((p) => [p.id, p.label]);
@@ -921,6 +1023,28 @@ code{font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var
   let commitTimers = {};
   /** 还没发出去的补丁：路径 → 值。页面被关掉/刷新时用它补发一次，避免"刷新后失效" */
   const pendingPatches = new Map();
+  const assistantConnectionPaths = new Set(["assistant.provider", "assistant.model", "assistant.customBaseUrl"]);
+  let assistantConnectionTimer;
+  let assistantConnectionSave = Promise.resolve();
+  function saveAssistantConnection() {
+    clearTimeout(assistantConnectionTimer);
+    const pending = [...pendingPatches].filter(([path]) => assistantConnectionPaths.has(path));
+    if (!pending.length) return assistantConnectionSave;
+    // 先取快照，同批保存。否则端点晚于模型落盘时，会把用户刚填的模型清空。
+    const assistant = Object.fromEntries(pending.map(([path, value]) => [path.split(".")[1], value]));
+    pending.forEach(([path]) => pendingPatches.delete(path));
+    const save = assistantConnectionSave.catch(() => {}).then(() =>
+      api("/api/settings", { method: "POST", body: JSON.stringify({ patch: { assistant } }), keepalive: true })
+    );
+    assistantConnectionSave = save;
+    return save.then(flashSaved).catch(e => {
+      pending.forEach(([path, value]) => {
+        if (!pendingPatches.has(path) && currentValue(path) === value) pendingPatches.set(path, value);
+      });
+      throw e;
+    });
+  }
+
   function commit(path, value, delay) {
     // 本地副本先更新：之后重新渲染/读值都直接是新的
     const parts = path.split(".");
@@ -934,6 +1058,13 @@ code{font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var
       if (pre) pre.value = composePersonaText() || "（还没填内容）";
     }
     pendingPatches.set(path, value);
+    if (assistantConnectionPaths.has(path)) {
+      clearTimeout(assistantConnectionTimer);
+      assistantConnectionTimer = setTimeout(() => {
+        saveAssistantConnection().catch(e => toast("未生效：" + e.message, "err"));
+      }, delay == null ? 120 : delay);
+      return;
+    }
     clearTimeout(commitTimers[path]);
     commitTimers[path] = setTimeout(async () => {
       const patch = {};
@@ -951,6 +1082,51 @@ code{font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var
         toast("未生效：" + e.message, "err");
       }
     }, delay == null ? 120 : delay);
+  }
+
+  let pendingVoicePatch = null;
+  let voiceTimer;
+  let voiceSave = Promise.resolve();
+  let voiceWrites = 0;
+  let voiceRevision = 0;
+
+  function voiceSlotFor(tts) {
+    return tts.provider === "aliyun" ? `aliyun:${tts.aliyunModel || "cosyvoice-v3.5-flash"}` : "volc";
+  }
+
+  // 用真实槽名作对象键（模型名里的点不是路径分隔符）；换下拉框前暂存的值也保有原归属。
+  function mergeVoicePatch(base, patch) {
+    const result = { ...base, ...patch };
+    for (const key of ["speakerIds", "languages"]) {
+      if (patch[key]) result[key] = { ...base[key], ...patch[key] };
+    }
+    return result;
+  }
+
+  function commitVoiceSettings(patch, delay = 0) {
+    state.settings.tts = mergeVoicePatch(state.settings.tts || {}, patch);
+    pendingVoicePatch = mergeVoicePatch(pendingVoicePatch || {}, patch);
+    voiceRevision++;
+    clearTimeout(voiceTimer);
+    // 切换型号时把未发出的草稿与目标型号装在同一次保存里，已经发出的则排在前面。
+    if (delay > 0) voiceTimer = setTimeout(saveVoiceChanges, delay);
+    else saveVoiceChanges();
+  }
+
+  function flushVoiceSettings() {
+    clearTimeout(voiceTimer);
+    if (!pendingVoicePatch) return voiceSave;
+    const patch = pendingVoicePatch;
+    pendingVoicePatch = null;
+    voiceWrites++;
+    voiceSave = voiceSave.catch(() => {}).then(() =>
+      api("/api/settings", { method: "POST", body: JSON.stringify({ patch: { tts: patch } }), keepalive: true })
+    ).then(flashSaved).finally(() => { voiceWrites--; });
+    return voiceSave;
+  }
+
+  function saveVoiceChanges() {
+    void flushVoiceSettings().catch((e) => toast("语音设置未保存：" + e.message, "err"));
   }
 
   /** 底下那个胶囊闪一下「已生效」，1.2 秒后自己消失（不打断操作） */
@@ -1083,10 +1259,71 @@ code{font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var
       wrap.append(head, pre);
       return wrap;
     }
+    // 上传音频复刻音色：面板只管选文件 + 校验，真正的复刻交给桌宠侧调百炼，
+    // 成功后会直接把 voice_id 写进设置（面板刷新就能看到）
+    if (spec.type === "voiceclone") {
+      const tts = ((state.settings || {}).tts) || {};
+      const block = el("div", "keyblock");
+      const head = el("div", "kb-head");
+      head.appendChild(el("span", "kb-label", spec.label || "上传音频复刻音色"));
+      block.appendChild(head);
+      if (spec.desc) block.appendChild(el("div", "kb-desc", spec.desc));
+      const row = el("div", "kb-row");
+      const file = document.createElement("input");
+      file.type = "file";
+      file.accept = "audio/*,.wav,.mp3,.m4a";
+      file.style.display = "none";
+      const btn = el("button", "btn btn-sm btn-primary", "选择音频文件");
+      const status = el("div", "kb-desc", "");
+      btn.onclick = () => file.click();
+      file.onchange = async () => {
+        const f = file.files && file.files[0];
+        if (!f) return;
+        const setStatus = (t) => { status.textContent = t; };
+        const name = (f.name || "").toLowerCase();
+        if (!/\.(wav|mp3|m4a)$/.test(name) && !/^audio\//.test(f.type || "")) {
+          setStatus("只支持 WAV / MP3 / M4A");
+          return;
+        }
+        if (f.size > 10 * 1024 * 1024) {
+          setStatus("文件 " + (f.size / 1048576).toFixed(1) + "MB 超过 10MB，换短一点或压一下");
+          return;
+        }
+        const dur = await readAudioDuration(f);
+        if (dur && (dur < 5 || dur > 60)) {
+          setStatus("音频 " + dur.toFixed(1) + " 秒：官方要求 5~60 秒（推荐 10~20 秒）");
+          return;
+        }
+        btn.disabled = true;
+        btn.textContent = "正在复刻…";
+        setStatus("读取音频…");
+        try {
+          const dataUrl = await new Promise((resolve, reject) => {
+            const fr = new FileReader();
+            fr.onload = () => resolve(String(fr.result || ""));
+            fr.onerror = () => reject(new Error("读取音频失败"));
+            fr.readAsDataURL(f);
+          });
+          setStatus("上传并创建音色（约 10~30 秒）…");
+          await runAction("__data:tts-clone-voice", { audio: dataUrl, model: tts.aliyunModel || "cosyvoice-v3.5-flash" }, "复刻音色");
+          setStatus("已交给桌宠创建，完成后上面的「音色 ID」会自动填好（可点右上刷新）");
+        } catch (e) {
+          setStatus("失败：" + (e && e.message ? e.message : String(e)));
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "选择音频文件";
+          file.value = "";
+        }
+      };
+      row.append(file, btn);
+      block.append(row, status);
+      return block;
+    }
     // 写-only 的 Key：面板永远不回显明文，只显示「已配置/未配置」
     if (spec.type === "secret") {
       const d = state.meta.data || {};
-      const configured = !!(d.keys && d.keys[spec.key]);
+      const keyName = spec.voiceProvider ? "tts-" + spec.voiceProvider : spec.key;
+      const configured = !!d.keys?.[keyName];
       const values = d.keyValues || {};
       const current = values[spec.key] || "";
       const isBuiltin = spec.key === "asr" && !!values.asrBuiltin;
@@ -1126,11 +1363,12 @@ code{font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var
       // 记住输入框：面板上的「获取模型列表」会把它带过去（用户常常粘完 Key 直接点获取）
       if (spec.key === "assistant") pendingAssistantKeyInput = inp;
       if (spec.key === "image") pendingImageKeyInput = inp;
+      const setKey = (value) => runAction(`__key:${spec.key}`, { value, provider: spec.voiceProvider });
       const save = el("button", "btn btn-sm btn-primary", configured ? "更新" : "保存");
-      save.onclick = () => runAction(`__key:${spec.key}`, { value: inp.value });
+      save.onclick = () => setKey(inp.value);
       inputRow.appendChild(save);
       const clr = el("button", "btn btn-sm btn-ghost", "清除");
-      clr.onclick = () => { if (confirm("清空这个 Key？清空后将回到内置/未配置状态")) runAction(`__key:${spec.key}`, { value: "" }); };
+      clr.onclick = () => { if (confirm("清空这个 Key？清空后将回到内置/未配置状态")) setKey(""); };
       inputRow.appendChild(clr);
       block.appendChild(inputRow);
       return block;
@@ -1213,20 +1451,31 @@ code{font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var
       const wrap = el("div", "btn-row");
       spec.items.forEach((it) => {
         const b = el("button", "btn btn-sm" + (it.primary ? " btn-primary" : ""), it.label);
-        b.onclick = () => {
+        b.onclick = async () => {
           // passKey：把 Key 输入框里**还没保存**的内容一起带过去（常见操作：粘完直接点获取）
           const keyInput = it.passKeyImage ? pendingImageKeyInput : pendingAssistantKeyInput;
           const payload = it.passKey && keyInput
             ? { key: keyInput.value.trim() }
             : it.label;
-          runAction(it.id, payload);
+          if (it.id === "__data:models-fetch") {
+            try {
+              await saveAssistantConnection();
+            } catch (e) {
+              toast("无法保存模型设置：" + e.message, "err");
+              return;
+            }
+          }
+          runAction(it.id, payload, it.label);
         };
         wrap.appendChild(b);
       });
       return wrap;
     }
 
-    const cur = currentValue(spec.path);
+    const profileProperty = spec.path === "tts.speakerId" ? "speakerIds" : "languages";
+    const cur = spec.voiceSlot
+      ? (state.settings.tts?.[profileProperty]?.[spec.voiceSlot] ?? "")
+      : currentValue(spec.path);
     const { row, ctl } = rowWrap(spec.label, spec.desc);
 
     if (spec.type === "switch") {
@@ -1265,7 +1514,16 @@ code{font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var
     } else if (spec.type === "text") {
       const inp = document.createElement("input");
       inp.type = "text"; inp.value = cur ?? ""; inp.placeholder = spec.placeholder || "";
-      inp.oninput = () => commit(spec.path, inp.value.trim(), 600);
+      if (spec.voiceSlot || spec.path === "tts.aliyunHost") {
+        inp.oninput = () => {
+          const value = inp.value.trim();
+          commitVoiceSettings(spec.voiceSlot ? { speakerIds: { [spec.voiceSlot]: value } } : { aliyunHost: value }, 150);
+        };
+        // 不在失焦时用旧控件的值重新写入；切换时把已有草稿与新选择一起提交。
+      } else {
+        inp.oninput = () => commit(spec.path, inp.value.trim(), 600);
+        inp.onblur = () => commit(spec.path, inp.value.trim(), 0);
+      }
       ctl.appendChild(inp);
       // 模型这一栏额外挂「已获取的模型」芯片：拉取完直接点，不用手打
       if (spec.path === "assistant.model") {
@@ -1343,17 +1601,25 @@ code{font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var
       return row;
     } else if (spec.type === "select") {
       const sel = document.createElement("select");
-      const opts = optionsOf(spec);
-      // 存档里的值可能已经不在候选里（比如换过供应商），补一个当前值，别让选择框显示成空白
-      if (cur != null && cur !== "" && !opts.some(([v]) => String(v) === String(cur))) opts.unshift([String(cur), String(cur)]);
-      if (cur === "" || cur == null) sel.appendChild(new Option(spec.emptyLabel || "自动", ""));
+      const opts = [...optionsOf(spec)];
+      const valid = opts.some(([v]) => String(v) === String(cur));
+      const value = spec.voiceSlot && !valid ? "" : String(cur ?? "");
+      // 其它表单保留自定义当前值；语音的语言只显示该模型实际支持的选项。
+      if (!spec.voiceSlot && value && !valid) opts.unshift([value, value]);
+      if (!value && !opts.some(([v]) => String(v) === "")) sel.appendChild(new Option(spec.emptyLabel || "自动", ""));
       opts.forEach(([v, lab]) => sel.appendChild(new Option(lab, String(v))));
-      sel.value = cur == null ? "" : String(cur);
+      sel.value = value;
       sel.onchange = () => {
-        commit(spec.path, sel.value, 0);
-        // 生图供应商决定"要不要显示接口地址"这类联动：改了就地重画一次，
-        // 否则新字段要等下一次 refresh（用户反馈过"选了自定义还得点刷新才看到地址框"）
-        if (spec.path === "assistant.image.provider") renderSection();
+        if (spec.path === "tts.provider" || spec.path === "tts.aliyunModel") {
+          const field = spec.path === "tts.provider" ? "provider" : "aliyunModel";
+          commitVoiceSettings({ [field]: sel.value });
+          renderSection();
+        } else if (spec.voiceSlot) {
+          commitVoiceSettings({ languages: { [spec.voiceSlot]: sel.value } });
+        } else {
+          commit(spec.path, sel.value, 0);
+          if (spec.path === "assistant.image.provider") renderSection();
+        }
       };
       ctl.appendChild(sel);
     }
@@ -2352,6 +2618,8 @@ code{font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var
     };
     report("正在联系桌宠…");
     try {
+      await flushVoiceSettings();
+      if (ttsProbeUI.id !== id) return;
       await api("/api/action", { method: "POST", body: JSON.stringify({
         id: "__data:tts-probe", payload: { text, prosody, requestId: id },
       }) });
@@ -2377,8 +2645,12 @@ code{font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var
     card.appendChild(el("h2", null, "语音自检"));
     card.appendChild(el("p", "cd", "用当前音色试听，不调用对话模型；声音从桌宠播放。"));
 
+    const lang = state.settings.tts?.languages?.[voiceSlotFor(state.settings.tts || {})];
+    const normal = lang === "zh-yue"
+      ? "唔該你幫我睇一睇，頭先嗰段話我想由頭到尾連住講晒，唔使趕住開聲，等我講完一句，你先聽得清楚我想講啲乜。"
+      : "今天忙完之后，我想和你一起出门走走，顺便去那家以前提过的小店坐一会儿，等把话慢慢说完了再回家。";
     const cases = [
-      { label: "正常说一句", text: "今天天气不错，我们出去走走吧。", prosody: true },
+      { label: "正常说一句", text: normal, prosody: true },
       { label: "拖音（嗯……）", text: "嗯……这个我得先想想。", prosody: true },
       { label: "生气（哼）", text: "哼，我才不信呢。", prosody: true },
       { label: "好奇（诶？）", text: "诶？你刚才说什么？", prosody: true },
@@ -2402,9 +2674,11 @@ code{font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var
     status.id = "tts-probe-status";
     status.setAttribute("role", "status");
     if (ttsProbeUI.error) status.style.color = "var(--danger, #b7374d)";
-    row2.append(plain, status);
+    const normalPlain = el("button", "btn btn-sm", "正常一句（关闭本地处理）");
+    normalPlain.onclick = () => void runTtsProbe(normal, false);
+    row2.append(plain, normalPlain, status);
     card.appendChild(row2);
-    card.appendChild(el("div", "rdesc", "同一句「嗯……」可以分别试听有无本地处理；关闭对照不会改变平时的语气设置。"));
+    card.appendChild(el("div", "rdesc", "可用同一句话对照有无本地处理，不会改变平时的语气设置。"));
     return card;
   }
 
@@ -2770,7 +3044,7 @@ code{font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var
       const card = el("div", "card");
       card.appendChild(el("h2", null, cardSpec.title));
       if (cardSpec.desc) card.appendChild(el("p", "cd", cardSpec.desc));
-      (cardSpec.fields || []).forEach((f) => card.appendChild(fieldNode(f)));
+      (typeof cardSpec.fields === "function" ? cardSpec.fields() : (cardSpec.fields || [])).forEach((f) => card.appendChild(fieldNode(f)));
       grid.appendChild(card);
     });
     page.appendChild(grid);
@@ -2820,6 +3094,7 @@ code{font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var
     const payload = isPayload ? labelOrPayload : undefined;
     const label = isPayload ? maybeLabel : labelOrPayload;
     try {
+      if (id === "tts-test" || id === "__key:tts" || id === "__data:tts-clone-voice") await flushVoiceSettings();
       const body = payload ? { id, payload } : { id };
       await api("/api/action", { method: "POST", body: JSON.stringify(body) });
       toast("已让桌宠执行：" + (label || id.split(":").pop()));
@@ -2852,9 +3127,13 @@ code{font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var
   }
 
   async function refresh(silent) {
+    const revision = voiceRevision;
+    const saving = pendingVoicePatch !== null || voiceWrites > 0;
     try {
       const data = await api("/api/state");
       state.online = true;
+      // 刷新途中正在改声音时不要重画（会丢焦点）或用服务端旧快照覆盖草稿。
+      if (saving || revision !== voiceRevision) return true;
       state.settings = data.settings || {};
       state.meta = data.meta || {};
       state.seq = data.seq || 0;

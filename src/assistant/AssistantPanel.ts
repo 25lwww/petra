@@ -1,23 +1,33 @@
 import { lifeRuntime } from "./lifeRuntime";
 import { filterMentionable } from "./mentionScore";
 import { voiceCapabilityLine } from "./voiceTone";
+import { dialoguePresence, sharedGreetingThread, visibleReplyCue } from "./dialoguePresence";
 import { readTurn, keepTurnLocal, turnReplyGuide } from "./conversationTurn";
+import { advanceRegister, conversationReplyReminder, type ConversationRegister } from "./conversationRegister";
+import { evidenceScope, isGlobalScope, namedMemoryScope, SESSION_ONLY, type MemoryScope } from "./memoryScope";
 import { builtinConversationExamples } from "./builtinPersonas";
 import { recentDiaryBrief, weeklyDiaryMood } from "../features/diary/DiaryManager";
-import { extractDiaryFacts, memoryLineFor } from "./diaryMemory";
-import { textSimilarity } from "./memoryOps";
+import { canQueueEvidence, correctionTargets, explicitMemory, recallLongMemory, safeEvidence, type Evidence } from "./longTermMemory";
+import { dreamInBackground, loadLongMemory, memories, memoryMetric, pendingCorrectionIds, recallableMemories, processReflection, recordMemoryEvidence, reflectInBackground, resetPendingCorrections, writeExplicitMemory, type ReflectModel } from "./memoryBackground";
 import { searchPlan, hitRelevance, RELEVANCE_FLOOR, needsWebEvidence, collectWebEvidence, evidenceExcerpt, type WebHit, type WebEvidencePage } from "./searchQuery";
 import { invoke } from "@tauri-apps/api/core";
 import { readingHoldMs } from "../ui/bubbleTiming";
-import { chatStream, extractCommand, stripCommand, PROVIDERS, isProviderReady, type ChatMessage, type ToolCall, type MemoryEntry, type MemoryStore } from "./AssistantClient";
+import { chatStream, estimateTokens, extractCommand, stripCommand, PROVIDERS, isProviderReady, type ChatMessage, type ToolCall, type MemoryEntry } from "./AssistantClient";
 import { classifyEmotion, classifyAssistantEmotion, moodFallbackEmotion, reactNow, emotionEmoji, boostMood, getMood, type EmotionTag } from "./EmotionEngine";
 import type { AssistantProvider } from "../utils/settings";
 import { trackEvent } from "../features/diary/DiaryEventTracker";
+import { loadBond, noteShared, saveBond } from "./bond";
+import { FEEL_MARK_HINT, isNegativeFeel, parseFeelMark } from "./feelMark";
+import { allowedHabits, addHabit, habitsPrompt, parseHabit, type Habit } from "./habits";
+import { hookLine, pickShape, recentRepeatNote, shapeLine, parseMore } from "./replyVariety";
+import { EXPRESSIONS, expressionPrompt, mixedMoodFor, mixedPrompt, stageFromAge, type ExprEmotion } from "./expression";
 import { dailyDraw, hasDrawnToday, getTodayDraw, getCollectionProgress } from "../features/card/DailyCardManager";
 import { loadDiaries, getDiary } from "../features/diary/DiaryManager";
 import { composePersonaAnchor, loadSettings, saveSettings } from "../utils/settings";
 import { getApiKey, currentKeyScope, normalizeOpenAIBase } from "./apiKey";
-import { buildLanguageInstruction, buildLanguageReminder, langNameOf, splitTranslation } from "../utils/outputLanguage";
+import { buildLanguageInstruction, buildLanguageSwitchNote, buildSpeechStyleNote, isChineseOutput, isDialect, langNameOf, splitTranslation } from "../utils/outputLanguage";
+import { buildThinkNotes } from "./thinkNotes";
+import { parseProsodyMarks } from "../tts/prosodyMarks";
 import { appNameFromTitle, frontWindowForModel, isDesktopWindow, isOwnWindow } from "../utils/foregroundApp";
 import {
   buildCardCommentPrompt,
@@ -32,16 +42,6 @@ import {
   type GreetingRecord,
 } from "./greetingMemory";
 import { markGreetingForHistory } from "./greetingHistory";
-import {
-  emptyProfile,
-  normalizeProfile,
-  profileBlock,
-  shouldSynthesize,
-  buildProfileMessages,
-  parseProfileResponse,
-  type UserProfile,
-} from "./userProfile";
-import { applyMemoryOps, parseMemoryOps, formatMemoryForExtractor } from "./memoryOps";
 import { rankMemories } from "./memoryRank";
 import {
   recordMoodSample,
@@ -65,13 +65,6 @@ import {
   selfBlock,
   type SelfState,
 } from "./selfModel";
-import {
-  contentHash,
-  needsEmbedding,
-  normalizeEmbeddingCache,
-  mergeSemanticDuplicates,
-  type EmbeddingCache,
-} from "./semanticMerge";
 import {
   emptyNudgeState,
   normalizeNudgeState,
@@ -126,11 +119,8 @@ function idleHideMs(): number {
   return Math.min(3600, sec) * 1000;
 }
 const HIST_KEY = "live2d-pet-assistant-history";
-const MEM_KEY = "live2d-pet-assistant-memory";
 /** 用户画像：只喂模型看，不在界面展示（用户要求"从对话过程侧面体现"） */
-const PROFILE_KEY = "live2d-pet-assistant-profile";
 /** 长期记忆条数上限。原来是 80，聊一个月就停止学习；画像层接管 prompt 后素材可以多存 */
-const MEM_LIMIT = 200;
 /** 更早对话的滚动摘要：补窗口截断后的上下文，长聊不失忆 */
 const SUMMARY_KEY = "live2d-pet-assistant-chat-summary";
 /** 情绪趋势采样：每天一个点，最近 14 天（只进 prompt，不露界面） */
@@ -140,9 +130,6 @@ const NUDGE_KEY = "petra-memory-nudge";
 /** 自我状态：长期相处形成的性格偏移（每天结算一次，极慢） */
 const SELF_KEY = "petra-self-state";
 /** 记忆向量缓存（语义查重用；端点不支持就整条链路静默跳过） */
-const EMB_KEY = "petra-memory-embeddings";
-/** 端点不支持 embedding 的标记（记日期，24 小时内不再试，避免每条消息都撞一次 404） */
-const EMB_UNSUPPORTED_KEY = "petra-embedding-unsupported";
 /** 主动问候话题记录：最近几次问候的 summary / 是否被回复，用于避免一天内重复话题 */
 const GREETING_LOG_KEY = "petra-greeting-log";
 
@@ -151,18 +138,12 @@ let bubbles: HTMLElement | null = null;
 let input: HTMLTextAreaElement;
 let allowAllShell: HTMLInputElement;
 let history: ChatMessage[] = [];
-let memory: MemoryStore = [];
-let userProfile: UserProfile = emptyProfile();
+let conversationRegister: ConversationRegister = "default";
+let conversationScope: MemoryScope | undefined;
 let chatSummary: ChatSummary = emptyChatSummary();
-/** 上次后台提取记忆时的 history 长度：按"新增了多少条"触发，而不是按长度取余 */
-let lastExtractedAt = 0;
-/** 这一轮用户是不是在纠正我（"记错了/我没说过/别记这个"）→ 立刻跑一次提取 */
-let pendingCorrection = false;
 let moodSamples: MoodSample[] = [];
 let nudgeState: NudgeState = emptyNudgeState();
 let selfState: SelfState = emptySelfState();
-let memoryEmbeddings: EmbeddingCache = {};
-let embeddingUnsupportedDay = "";
 let timer: number | null = null;
 let busy = false;
 /** 本次启动是否已从磁盘加载过历史（只加载一次，见 openAssistant / triggerProactive） */
@@ -639,192 +620,6 @@ export function setLifecycle(onOpen: () => void, onClose: () => void) {
   lifecycleOnClose = onClose;
 }
 
-function loadMemory() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(MEM_KEY) || "[]");
-    if (Array.isArray(raw) && raw.length > 0) {
-      // 迁移旧格式（string[] → MemoryEntry[]）
-      if (typeof raw[0] === "string") {
-        memory = (raw as string[]).map((s, i) => ({
-          id: `migrated_${i}`,
-          category: "other" as const,
-          content: s,
-          keywords: [],
-          source: "user_said" as const,
-          createdAt: Date.now(),
-          lastUsedAt: Date.now(),
-          importance: 2 as const,
-        }));
-        saveMemory(); // 持久化新格式
-      } else {
-          memory = raw as MemoryStore;
-      }
-      // 记忆衰减：importance=3 且超过 30 天未引用 → 归档
-      const now = Date.now();
-      const DECAY_DAYS = 30 * 86400000;
-      const ARCHIVE_KEY = MEM_KEY + "-archive";
-      const toArchive = memory.filter(m => m.importance === 3 && (now - m.lastUsedAt) > DECAY_DAYS);
-      if (toArchive.length > 0) {
-        // 追加到归档存储
-        try {
-          const archived = JSON.parse(localStorage.getItem(ARCHIVE_KEY) || "[]") as MemoryStore;
-          archived.push(...toArchive);
-          localStorage.setItem(ARCHIVE_KEY, JSON.stringify(archived.slice(-200)));
-        } catch { /* 忽略 */ }
-        // 从活跃记忆中移除
-        memory = memory.filter(m => !(m.importance === 3 && (now - m.lastUsedAt) > DECAY_DAYS));
-        saveMemory();
-      }
-    } else {
-      memory = [];
-    }
-  } catch {
-    memory = [];
-  }
-}
-function saveMemory() {
-  try {
-    localStorage.setItem(MEM_KEY, JSON.stringify(memory.slice(-MEM_LIMIT)));
-  } catch {
-    /* 忽略 */
-  }
-}
-
-/**
- * 记忆超上限时的淘汰：先扔最琐碎的（importance 数字越大越琐碎），
- * 同档次再扔最久没被引用的。之前是 `slice(-80)` 硬切最旧的，
- * 会把"用户叫小明"这种核心记忆切掉、留下昨天的碎事。
- */
-function pruneMemory() {
-  while (memory.length > MEM_LIMIT) {
-    let victim = 0;
-    for (let i = 1; i < memory.length; i++) {
-      const a = memory[i], b = memory[victim];
-      if (a.importance > b.importance || (a.importance === b.importance && a.lastUsedAt < b.lastUsedAt)) victim = i;
-    }
-    memory.splice(victim, 1);
-  }
-}
-
-function loadUserProfile() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(PROFILE_KEY) || "null");
-    userProfile = normalizeProfile(raw);
-  } catch {
-    userProfile = emptyProfile();
-  }
-}
-
-function saveUserProfile() {
-  try {
-    localStorage.setItem(PROFILE_KEY, JSON.stringify(userProfile));
-  } catch {
-    /* 忽略 */
-  }
-}
-
-function loadMemoryEmbeddings() {
-  try {
-    memoryEmbeddings = normalizeEmbeddingCache(JSON.parse(localStorage.getItem(EMB_KEY) || "null"));
-  } catch {
-    memoryEmbeddings = {};
-  }
-  try {
-    embeddingUnsupportedDay = localStorage.getItem(EMB_UNSUPPORTED_KEY) || "";
-  } catch {
-    embeddingUnsupportedDay = "";
-  }
-}
-
-function saveMemoryEmbeddings() {
-  try {
-    // 只留还活着的记忆，别让缓存无限膨胀
-    const alive = new Set(memory.map((m) => m.id));
-    const trimmed: EmbeddingCache = {};
-    for (const [id, v] of Object.entries(memoryEmbeddings)) {
-      if (alive.has(id)) trimmed[id] = v;
-    }
-    memoryEmbeddings = trimmed;
-    localStorage.setItem(EMB_KEY, JSON.stringify(trimmed));
-  } catch {
-    /* 忽略 */
-  }
-}
-
-function embeddingBlockedToday(): boolean {
-  const today = new Date();
-  const key = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
-  return embeddingUnsupportedDay === key;
-}
-
-function markEmbeddingUnsupported() {
-  const today = new Date();
-  embeddingUnsupportedDay = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
-  try {
-    localStorage.setItem(EMB_UNSUPPORTED_KEY, embeddingUnsupportedDay);
-  } catch {
-    /* 忽略 */
-  }
-}
-
-/**
- * 语义查重：给记忆算 embedding，把"换了说法其实是同一件事"的条目合并掉。
- *
- * 只在后台跑，不参与聊天召回打分 —— 所以不会给回复加任何延迟。
- * 端点不支持 /embeddings（DeepSeek、不少中转站）或没网时，标记当天不再尝试，
- * 记忆照旧按 2-gram 去重，功能退化但不报错。
- */
-let embeddingRunning = false;
-async function refreshMemoryEmbeddings(s: any, apiKey: string) {
-  if (embeddingRunning) return;
-  if (embeddingBlockedToday()) return;
-  const ep = backgroundEndpoint(s);
-  if (!ep) return;
-  const need = needsEmbedding(memoryEmbeddings, memory).slice(0, 32);
-  if (!need.length) return;
-  embeddingRunning = true;
-  try {
-    const model = String(s?.assistant?.embeddingModel || "text-embedding-3-small");
-    const res = await fetch(`${ep.base}/embeddings`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({ model, input: need.map((m) => m.content) }),
-    });
-    if (!res.ok) {
-      // 404/400 基本都是端点压根没有 /embeddings：今天不再试
-      markEmbeddingUnsupported();
-      return;
-    }
-    const json = await res.json();
-    const data = Array.isArray(json?.data) ? json.data : [];
-    if (!data.length) {
-      markEmbeddingUnsupported();
-      return;
-    }
-    need.forEach((m, i) => {
-      const v = data[i]?.embedding;
-      if (Array.isArray(v) && v.length >= 8) {
-        memoryEmbeddings[m.id] = { h: contentHash(m.content), v: v.map((x: unknown) => Number(x)) };
-      }
-    });
-    saveMemoryEmbeddings();
-
-    const result = mergeSemanticDuplicates(memory, memoryEmbeddings, 0.9);
-    if (result.merged > 0) {
-      memory = result.memory;
-      for (const id of result.removedIds) delete memoryEmbeddings[id];
-      saveMemoryEmbeddings();
-      saveMemory();
-      // 记忆发生了变化，画像跟着重算
-      void synthesizeUserProfile(s, apiKey, true);
-    }
-  } catch {
-    markEmbeddingUnsupported();
-  } finally {
-    embeddingRunning = false;
-  }
-}
-
 function loadSelfState() {
   try {
     selfState = normalizeSelfState(JSON.parse(localStorage.getItem(SELF_KEY) || "null"));
@@ -880,7 +675,7 @@ function saveNudgeState() {
  * 这一轮要不要"顺口问一句"。
  * 频率受控（3 小时冷却、每天 2 次），命中就把它标记成刚用过，避免下一轮又提同一件事。
  */
-function takeTurnNudge(userText = ""): string {
+function takeTurnNudge(userText = "", scope?: MemoryScope): string {
   try {
     if (isCurrentStateQuestion(userText)) return "";
     if (!shouldNudge(nudgeState)) return "";
@@ -895,16 +690,10 @@ function takeTurnNudge(userText = ""): string {
       saveNudgeState();
       return nudgeBlock({ content: loop });
     }
-    const cand = pickNudgeCandidate(recallRelevantMemories({ userText }, true));
+    const cand = pickNudgeCandidate(recallLongMemory(recallableMemories(), userText, false, false, scope));
     if (!cand) return "";
     nudgeState = markNudged(nudgeState);
     saveNudgeState();
-    // 记一次"用过了"：不然同一件事会被反复挑中
-    const orig = memory.find((m) => m.id === cand.id);
-    if (orig) {
-      orig.lastUsedAt = Date.now();
-      saveMemory();
-    }
     return nudgeBlock(cand);
   } catch {
     return "";
@@ -913,19 +702,19 @@ function takeTurnNudge(userText = ""): string {
 
 /** 用户这轮可能在问旧事：自动检索一次完整历史，避免只靠摘要和最近 120 条 */
 const PAST_REFERENCE_RE =
-  /(之前|上次|以前|刚才|那天|昨天|前天|我说过|我让你|还记得|提醒|计时|待办|那个事|前面说|早先|刚刚说)/;
+  /(之前|上次|以前|刚才|那天|昨天|前天|我说过|我让你|还记得|说好的|定好的|那个事|前面说|早先|刚刚说)/;
 
 async function autoRecallHistory(text: string): Promise<string> {
   const t = (text || "").trim();
   if (!t || !PAST_REFERENCE_RE.test(t)) return "";
   try {
-    const found = await invoke<string>("search_chat_history", { query: t, days: 30, limit: 4 });
+    const found = await invoke<string>("search_chat_history", { query: t, days: 0, limit: 4 });
     if (!found || found.startsWith("没有找到") || found.startsWith("检索词为空")) return "";
     const clipped = found.length > 3000 ? `${found.slice(0, 3000)}\n…（检索结果较长，已截断）` : found;
     return (
       "【自动检索到的相关旧对话（供参考，不要逐条复述）】\n" +
       clipped +
-      "\n【怎么用】如果用户问的是过去发生的事，以这段原文为准；如果用户只是问当前状态，不要提这些旧事。"
+      "\n【怎么用】仅供核对历史；新更正和有效约定优先，不能把旧说法当成当前事实。如果只是问当前状态，不要提这些旧事。"
     );
   } catch {
     return "";
@@ -959,7 +748,6 @@ function sampleMoodNow() {
 /** 注入用的"关于主人"上下文：画像 + 最近情绪状态（都只进 system prompt） */
 function personaContextBlock(): string {
   return [
-    profileBlock(userProfile),
     selfBlock(selfState),
     moodBlock(summarizeMood(moodSamples)),
   ].filter(Boolean).join("\n\n");
@@ -1067,6 +855,7 @@ function saveHistory() {
 // ---------- 主动问候：对话活动判断 + 话题记录 ----------
 function markConversationActivity(): void {
   lastConversationActivityAt = Date.now();
+  memoryWork?.abort();
   conversationEpoch++;
 }
 
@@ -1099,6 +888,7 @@ function loadGreetingLog(): GreetingRecord[] {
         summary: typeof r.summary === "string" ? r.summary : "",
         greeting: r.greeting,
         replied: r.replied === true,
+        ...(typeof r.sharedThreadKey === "string" ? { sharedThreadKey: r.sharedThreadKey } : {}),
       }));
   } catch {
     return [];
@@ -1118,9 +908,9 @@ function saveGreetingLog(records: GreetingRecord[]): void {
   }
 }
 
-function recordGreeting(summary: string, greeting: string): void {
+function recordGreeting(summary: string, greeting: string, sharedThreadKey?: string): void {
   const records = loadGreetingLog();
-  records.push({ at: Date.now(), summary: summary.trim(), greeting: greeting.trim(), replied: false });
+  records.push({ at: Date.now(), summary: summary.trim(), greeting: greeting.trim(), replied: false, sharedThreadKey });
   saveGreetingLog(records);
 }
 
@@ -1984,25 +1774,13 @@ export async function openAssistant(modelRect?: { left: number; top: number; rig
   markConversationActivity();
   ensureInput();
   ensureBubbles();
-  loadMemory();
-  loadUserProfile();
+  void loadLongMemory().catch(logMemoryFailure);
   loadChatSummary();
   loadMoodSamples();
   loadNudgeState();
-  loadMemoryEmbeddings();
   loadSelfState();
   // 打开对话面板也是一次"见到用户"，顺手采一个情绪点（比以前只在聊天/问候后采样更连续）
   sampleMoodNow();
-  // 素材够了就在后台重算一份画像（不阻塞打开面板；没配 Key 就跳过）
-  void (async () => {
-    try {
-      const key = await ensureApiKey();
-      if (key) {
-        void synthesizeUserProfile(loadSettings(), key);
-        void refreshMemoryEmbeddings(loadSettings(), key);
-      }
-    } catch { /* 没有 Key / 后端未就绪：等下次打开再说 */ }
-  })();
   // 历史只在**本次启动第一次打开**时从磁盘加载一次：
   //  · 以前每次打开都无条件重载 —— 工具执行/确认中会把内存里尚未落盘的 assistant+tool
   //    序列覆盖掉，配对丢失后每轮请求 400；
@@ -2138,6 +1916,7 @@ export async function clearHistory(): Promise<void> {
   if (busy || sending || clearingHistory) throw new Error("请等当前对话结束后再清空");
   clearingHistory = true;
   conversationEpoch++;
+  memoryWork?.abort();
   try {
     await historyLoading;
     await historyWrites;
@@ -2148,7 +1927,9 @@ export async function clearHistory(): Promise<void> {
     history = [];
     historyLoaded = true;
     resetChatSummary();
-    lastExtractedAt = 0;
+    conversationRegister = "default";
+    conversationScope = undefined;
+    resetPendingCorrections();
     clearBubbles();
   } finally { clearingHistory = false; }
 }
@@ -2198,19 +1979,24 @@ function bubbleEmotion(detected: EmotionTag): EmotionTag {
  * 流式着色钩子：气泡边显示文字边识别情绪，让颜色尽早出现（原来要等整段输出完才变色）。
  * 识别到的情绪会被记住，供收尾时复用（避免"中途有色、收尾又变白/丢 emoji"）。
  */
-function makeStreamColorHook(el: HTMLElement): {
+function makeStreamColorHook(el: HTMLElement, sink?: (delta: string) => void): {
   push: (delta: string) => void;
   lastEmotion: () => EmotionTag;
 } {
   let lastEmo: EmotionTag = "neutral";
   let lastAt = 0;
+  // 情绪判定要跟着"已经吐出来的全部文字"走，而不是气泡里当前显示到哪 ——
+  // sink 模式下气泡是逐字慢慢打的，拿它判会一直判不出情绪。
+  let acc = "";
   return {
     push: (delta: string) => {
-      bubbleBody(el).textContent += delta;
+      acc += delta;
+      if (sink) sink(delta);
+      else bubbleBody(el).textContent += delta;
       const now = Date.now();
       if (now - lastAt < 250) return; // 节流：最多每 250ms 重新判定一次
       lastAt = now;
-      const emo = classifyAssistantEmotion(getBubbleText(el));
+      const emo = classifyAssistantEmotion(acc);
       if (emo !== "neutral") {
         lastEmo = emo;
         if (el.dataset.emotion !== emo) el.dataset.emotion = emo;
@@ -2223,13 +2009,15 @@ function makeStreamColorHook(el: HTMLElement): {
 /** 注入 system prompt 的紧凑环境上下文（约 20-30 token：称呼 + 时间 + 陪伴时长，增强陪伴感） */
 function buildChatContext(nickname: string, outputLang: string): string {
   const now = new Date();
-  const hour = now.getHours();
+  // 只给到"几点"是不够的：用户问「现在几点」时，模型只能报到小时，
+  // 09:50 会被答成"九点"，看起来就是报时不准。这里给到分钟，并要求照抄。
+  const clock = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
   const day = now.toLocaleDateString("zh-CN", { weekday: "long" });
   const parts: string[] = [];
   // 称呼在聊天轮里也重申一遍（人设里已经有了，这里贴着这轮对话再说一次）：
   // 只允许用设置里那一个称呼，不许随语境换着叫。
   if (nickname) {
-    if (outputLang && outputLang !== "zh-cn") {
+    if (!isChineseOutput(outputLang)) {
       parts.push(`用户昵称：${nickname}（用${langNameOf(outputLang)}称呼，不要翻译成中文，也不要换成别的叫法；不需要每轮都称呼）`);
     } else {
       parts.push(`对用户的称呼固定是「${nickname}」，用到时只这么叫，也可以不称呼`);
@@ -2237,7 +2025,9 @@ function buildChatContext(nickname: string, outputLang: string): string {
   } else {
     parts.push("对用户的称呼没有指定：直接用「你」，不要自创昵称");
   }
-  parts.push(`现在：${day}${hour}点`);
+  parts.push(`现在：${day} ${clock}（24 小时制，本地时间）`);
+  // 时间类问题必须照抄，不能让模型按"大概几点"估一个：它没有真实时钟。
+  parts.push("用户问「现在几点」时，直接用上面这个时间回答（可以说成「X 点 Y 分」），不要只报到小时，也不要估算或编造");
   const featureCtx = getProactiveContext();
   if (featureCtx) parts.push(featureCtx);
   return `[环境] ${parts.join("；")}`;
@@ -2254,7 +2044,55 @@ async function send(text: string) {
   finally { sending = false; }
 }
 
+/** 上一轮真正用过的语言：换语言时用它判断要不要压一条"改口"边界 */
+let lastReplyLanguage = "";
+/** 最近几轮她的开头：用来防"每轮同一个腔调" */
+let recentReplyTexts: string[] = [];
+/** 她自己挑的口癖（AI 通过 [[habit:词|理由]] 提出，存本地） */
+const HABIT_KEY = "petra-habits";
+function loadHabits(): Habit[] {
+  try {
+    const raw = localStorage.getItem(HABIT_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list.filter((h) => h && typeof h.word === "string") : [];
+  } catch { return []; }
+}
+function saveHabits(list: Habit[]): void {
+  try { localStorage.setItem(HABIT_KEY, JSON.stringify(list)); } catch { /* 存不下不影响聊天 */ }
+}
+let habitList: Habit[] = loadHabits();
+let turnCount = 0;
+/** 上一轮 AI 自己判断出的情绪（用于选择这一轮的表达方式） */
+let lastFeelKind: string | null = null;
+/** 每个口癖最近一次使用是第几轮（用来算冷却） */
+const habitUsedTurn: Record<string, number> = {};
+function habitAgoMap(): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [word, at] of Object.entries(habitUsedTurn)) out[word] = turnCount - at;
+  return out;
+}
+
+/**
+ * 从历史里挑出最近一条助手回复，粗略判断它用的是不是方言。
+ *
+ * 冷启动时 `lastReplyLanguage` 是空的，而历史里可能还留着整段粤语；这时不压边界，
+ * 模型就会接着上文说方言（用户反馈的"换回来还抽风"）。只认方言关键词，
+ * 认不出就返回空串（按"语言没变"处理，不乱压指令）。
+ */
+async function lastHistoryLanguage(history: ChatMessage[]): Promise<string> {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const entry = history[i];
+    if (entry.role !== "assistant" || typeof entry.content !== "string") continue;
+    const text = entry.content.split(/\n-{3,}\n/)[0];
+    if (/[唔咩嘅嘢佢哋咁啲冇睇嚟]/.test(text)) return "zh-yue";
+    if (/[啥子巴适晓得要得咯嘛噻]/.test(text)) return "zh-sichuan";
+    return "";
+  }
+  return "";
+}
+
 async function sendTurn(text: string) {
+  turnCount += 1;
   // 手动发送（回车 / 点「发送」）时如果麦克风还在听，直接取消这一轮：
   // 否则几秒后识别收尾 → onFinal → 把这句**再发一次**。
   // 实测：12:31 点发送把 interim 发了出去，2 秒后 final 回来又发了一遍，
@@ -2262,9 +2100,12 @@ async function sendTurn(text: string) {
   if (recognizer?.isRecording()) recognizer.cancel();
   if (busy || clearingHistory) return;
   markConversationActivity();
+  const provider = loadSettings().tts.provider === "aliyun" ? "aliyun" : "volc";
+  const ttsKey = await invoke<string>("get_tts_key", { provider }).catch(() => "");
+  // 等本机取 Key 时设置可能已切换，重新取一致的音色和语言，且不得把旧厂商 Key 带过去。
   const s = loadSettings();
-  const ttsKey = await invoke<string>("get_tts_key").catch(() => "");
-  ttsPlayer.setConfig(s.tts.enabled, ttsKey, s.tts.speakerId, s.assistant.outputLanguage ?? "");
+  const sameProvider = (s.tts.provider === "aliyun" ? "aliyun" : "volc") === provider;
+  ttsPlayer.setConfig(s.tts.enabled, sameProvider ? ttsKey : undefined, s.tts.speakerId, s.assistant.outputLanguage, s.tts);
   // 新消息开始就掐掉上一段语音：否则旧回复还在朗读，新回复的语音排在旧队列后面，
   // 用户听到的内容和屏幕上的新回复完全对不上。
   if (s.tts.enabled) ttsPlayer.stop();
@@ -2290,10 +2131,12 @@ async function sendTurn(text: string) {
   const outLang = s.assistant.outputLanguage;
   // 输出语言只影响本轮指令，不能替代清空历史。
   await ensureHistoryLoaded();
+  await loadLongMemory().catch(logMemoryFailure);
   const now = Date.now();
-  const turn = readTurn(text, history, pendingImages.length + pendingTextFiles.length > 0, now);
+  const rawTurn = readTurn(text, history, pendingImages.length + pendingTextFiles.length > 0, now);
+  const presence = dialoguePresence(text, history, rawTurn.intent, pendingImages.length > 0, now);
+  const turn = { ...rawTurn, intent: presence.intent };
   const localTurn = keepTurnLocal(turn.intent);
-  const turnNudge = turn.intent === "open" && text.trim() ? takeTurnNudge(text) : "";
   lifeRuntime.noteUserMessage(text, now, turn);
   // 附件：文本文件直接并进正文（模型立刻看得到）；图片只在本轮请求里编码成多模态，
   // 历史里只留一句占位，避免 base64 把 chat-history 和请求体一起撑爆。
@@ -2319,17 +2162,71 @@ async function sendTurn(text: string) {
     activeImageRefs = sentImages.map(({ mask: _mask, selected: _selected, ...ref }) => ref);
     activeImageAt = Date.now();
   }
-  // 用户提到"之前/上次/让你/计时"等旧事：先自动检索一次完整历史（模型也保留工具备查）
-  const historyRecall = localTurn || explicitEdit ? "" : await autoRecallHistory(text || composed);
   // 语言提醒压在用户消息末尾：模型对末尾最敏感，放中段会被后面的中文语境带跑。
   // 但它**不进历史**——交给 chatStream 的 tailInstruction 在发送时贴到最后一行，
   // 否则之后每一条历史 user 消息都会带着同一句提醒，纯烧 token。
-  const langReminder = buildLanguageReminder(outLang ?? "");
+  const registerTurn = advanceRegister(conversationRegister, text, turn.intent === "close", history, now);
+  conversationRegister = registerTurn.next;
+  const langReminder = conversationReplyReminder(outLang ?? "", registerTurn.forReply);
   const userContent = composed;
-  // 用户在纠正我（"记错了/我没说过/别记这个"）：记下来，这轮回复完立刻跑一次记忆提取，
-  // 不等攒够 6 条 —— 否则 AI 会带着错的记忆再聊好几轮。
-  const correctingNow = detectCorrection(text);
-  if (correctingNow) pendingCorrection = true;
+  const scopeName = namedMemoryScope(text);
+  if (scopeName || isGlobalScope(text)) conversationScope = scopeName;
+  const scope = evidenceScope(text, conversationScope);
+  if (turn.intent === "close") conversationScope = undefined;
+  const memoryRequest = explicitMemory(text);
+  const correctingNow = detectCorrection(text) || /^(?:刚才|上次|前面)(?:那个|那条|记的).{0,10}(?:不对|错了)|^(?:忘掉|把.+忘掉)/.test(text.trim());
+  const memoryIntent: Evidence["intent"] = correctingNow ? "correction" : memoryRequest ? "remember" : "normal";
+  let memoryOutcome: "saved" | "pending" | "unavailable" | "session" | "clarify" | "" = memoryIntent === "normal" ? "" : "unavailable";
+  if (scope === SESSION_ONLY && memoryIntent !== "normal") memoryOutcome = "session";
+  let thisCorrection: string[] = [];
+  // 只入队用户真正输入的文字，不含附件、截图、工具结果或助手发言。
+  if (scope !== SESSION_ONLY && canQueueEvidence(text, memoryIntent) && !explicitEdit && (turn.intent !== "close" || memoryIntent !== "normal")) {
+    const previousUser = memoryIntent === "normal" ? undefined : history.slice().reverse().find(m => m.role === "user" && typeof m.content === "string" && (!m.ts || now - m.ts <= 20 * 60_000));
+    const reference = (previousUser?.content ?? "").split("\n\n")[0].trim();
+    const safeReference = /^(?:【附件|（用户只发|（另外附图)/.test(reference) ? "" : reference;
+    try {
+      const evidence = { text: text.trim(), at: now, intent: memoryIntent, scope,
+        ...(safeReference && safeEvidence(safeReference) ? { reference: safeReference.slice(0, 500) } : {}) };
+      if (correctingNow) thisCorrection = correctionTargets(memories(), evidence);
+      const job = await recordMemoryEvidence(evidence);
+      if (memoryIntent !== "normal") {
+        memoryOutcome = "pending";
+        const model = memoryModel(s, apiKey);
+        if (memoryIntent === "remember" && await writeExplicitMemory(job)) memoryOutcome = "saved";
+        else if (model) {
+          const result = await processReflection(model, [job], AbortSignal.timeout(4500));
+          if (result === "saved") memoryOutcome = "saved";
+          else if (result === "consumed") memoryOutcome = "clarify";
+        }
+      }
+    } catch (e) { logMemoryFailure(e); }
+  }
+  if (correctingNow) {
+    // 旧滚动摘要可能复述被纠正的结论。丢弃派生摘要而不碰聊天原文。
+    chatSummary = { ...emptyChatSummary(), coveredCount: history.length };
+    saveChatSummary();
+  }
+  const skipRecall = (localTurn && !correctingNow) || explicitEdit || isCurrentStateQuestion(text);
+  const wantsPast = PAST_REFERENCE_RE.test(text.trim());
+  const priorQuery = /^(?:那|然后|这个|那个|还是|照|按|继续|接着)/.test(text.trim()) && text.trim().length <= 30
+    ? (history.slice().reverse().find(m => m.role === "user")?.content ?? "").split("\n")[0].slice(0, 120) : "";
+  const memoryQuery = [text.trim(), priorQuery].filter(Boolean).join(" ");
+  const usable = recallableMemories().filter(e => !thisCorrection.includes(e.id));
+  const recalled = skipRecall ? [] : recallLongMemory(usable, memoryQuery, true, wantsPast, scope);
+  const hasRelated = !skipRecall && recallLongMemory(usable, memoryQuery, false, wantsPast, scope).length > 0;
+  const blocked = pendingCorrectionIds();
+  const historicalConflict = correctingNow || recallLongMemory(memories(), memoryQuery, false, true, scope).some(e => blocked.has(e.id));
+  // 原文搜索没有项目索引，有明确项目时不要把另外项目的对话灌回来。
+  const allowHistory = !skipRecall && !scope && !historicalConflict;
+  const historyRecall = wantsPast && allowHistory && !hasRelated ? await autoRecallHistory(memoryQuery) : "";
+  const turnNudge = !presence.suppressAmbient && !skipRecall && !historicalConflict && !scope && turn.intent === "open" && text.trim() ? takeTurnNudge(text, scope) : "";
+  memoryMetric("recall", { entries: recalled.length, historical: Number(Boolean(historyRecall)), suppressed: blocked.size, skipped: Number(skipRecall) });
+  const scopeGuide = scope?.startsWith("project:")
+    ? "【本轮范围】针对当前项目回答。前文其他项目的做法不适用；无本项目把握就询问，不要套用。" : "";
+  const memoryOutcomeGuide = memoryOutcome === "saved" ? "【本轮记忆结果】用户明确请求的记忆已保存，可以自然确认。"
+    : memoryOutcome === "session" ? "【本轮约定】仅在当前会话使用，不声称永久保存；直接自然接话。"
+    : memoryOutcome === "clarify" ? "【本轮结果】没有确认长期记忆变更；若缺少对象，直接问用户具体指哪件事，不报后台流程。"
+    : memoryOutcome ? "【本轮记忆结果】本轮没有确认记忆已保存；不准声称已经记住、已经改掉或删除。指代不明确时可简短问用户具体指什么。" : "";
   // 社交事件打点（零成本，不改人格）
   noteSocialEvents(text, correctingNow);
   // 消息真正发出去才算"回应了主动问候"（没回应则下一轮问候要换话题）
@@ -2346,15 +2243,33 @@ async function sendTurn(text: string) {
   // 生气了可以"不干活"：只拒社交类请求，第二次必做、每天最多 2 次、
   // 说「认真的」立刻照做（边界见 refusal.ts）。拒绝也要说清楚为什么。
   {
-    const refuseLine = explicitEdit || turn.intent === "repair" || turn.intent === "close" || turn.intent === "progress" ? "" : lifeRuntime.maybeRefuse(text, Date.now());
+    const hasRegister = isChineseOutput(outLang) && registerTurn.forReply !== "default";
+    const refuseLine = explicitEdit || !!memoryOutcome || hasRegister || presence.suppressAmbient || turn.intent === "vent" || turn.intent === "repair" || turn.intent === "close" || turn.intent === "progress"
+      ? "" : lifeRuntime.maybeRefuse(text, Date.now());
     if (refuseLine) {
       const b = addBubble("ai", refuseLine);
       scheduleFade(b, 9000);
+      // 生气不能只靠"不出声"表达（用户原话："给她发第二句她不出声，然后说什么她生气了，
+      // 这样会让人感到莫名其妙"）。拒绝的话要照常画出来，也要念出来。
+      if (s.tts.enabled && s.tts.speakerId) {
+        ttsPlayer.setEmotion("angry");
+        ttsPlayer.pushDelta(refuseLine);
+        ttsPlayer.flush();
+      }
+      // 当轮就把脸色摆出来，别等下一轮才从字里行间看出来
+      reactNow("angry", true);
       busy = false;
       return;
     }
   }
-  reactNow(userEmo);
+  const listeningCue = presence.reaction;
+  if (!explicitEdit) reactNow(listeningCue);
+  // 她自己的心情也要当轮反映在脸上：被说了"不要你了"这种话，表情立刻变，
+  // 而不是等下一轮再从文字里让用户猜。
+  {
+    const ownMood = lifeRuntime.promptMood();
+    if (ownMood < -0.2) reactNow("angry", true);
+  }
   boostMood("chat");
   if (userEmo !== "neutral") boostMood(userEmo);
   // 截图：模型也可以自己用 capture_screen 触发；但用户明显在说"眼前这个东西"时，
@@ -2365,12 +2280,24 @@ async function sendTurn(text: string) {
   const music = !explicitEdit && asksAboutCurrentMusic(text);
   busy = true;
   const loading = addBubble("ai", "");
-  const colorHook = makeStreamColorHook(loading);
+  // 语音开着时：气泡**先空着**，等语音真要开口了再一次性铺满（用户要求：
+  // 整段一次出现、不要一个字一个字冒；方言和普通话对照也一起出现）。
+  // 关掉语音或关了这个开关就还是原来的流式直显。
+  const speechSync = ttsPlayer.configured && s.tts.syncBubble !== false;
+  // 同步模式下气泡要等语音开口才铺字。以前这个空壳是可见的，于是屏幕上会挂着一个
+  // 只有小喇叭的黄色空框（用户截图：「不要出现这个框，没有用，影响观感」）。
+  // 用 visibility 而不是 display：布局和位置不变，只是还没内容时不画出来。
+  if (speechSync) loading.style.visibility = "hidden";
+  const revealBubble = () => { if (loading.style.visibility) loading.style.visibility = ""; };
+  let speechStarted = false;
+  if (speechSync) ttsPlayer.onSegmentStart(() => { speechStarted = true; });
+  // 同步模式下不往气泡里写流式文字（只喂给情绪识别）
+  const colorHook = makeStreamColorHook(loading, speechSync ? () => {} : undefined);
   let streamed = false;
   try {
     const media = music ? await invoke<MediaPayload | null>("current_music_metadata").catch(() => null) : null;
     const track = media?.hasSession && media.playing ? combineMusicEvidence(media, currentMusicSnapshot()) : null;
-    if (media && track && !track.lyric) setBubbleText(loading, "正在查这首歌的歌词…");
+    if (media && track && !track.lyric) { setBubbleText(loading, "正在查这首歌的歌词…"); revealBubble(); }
     const musicTrack = media && track ? await loadMusicEvidence(media, track.lyric, getLyrics) : null;
     const musicCtx = music ? currentMusicNote(text, musicTrack) : "";
     const needsScreen = /屏幕|截图|画面|界面/.test(text)
@@ -2393,6 +2320,7 @@ async function sendTurn(text: string) {
     if (explicitEdit) {
       const result = await runImageEdit(text, editSources, loading);
       setBubbleText(loading, result);
+      revealBubble();
       pushHistory({ role: "assistant", content: result });
       saveHistory();
       scheduleFade(loading, readingHoldMs(result, 8000));
@@ -2400,7 +2328,17 @@ async function sendTurn(text: string) {
     }
     const imgState = await imageReadyState();
     let finished = false;
-    let streamEmo: EmotionTag = "neutral";
+    /** 本轮实际产出的正文（循环外用；气泡里的可见文字可能还没画出来，不能拿它判断空不空） */
+    let lastReplyText = "";
+    let expressionPlayed = false;
+    let speakingCue: EmotionTag = "neutral";
+    const reactToReply = (cue: EmotionTag) => {
+      if (cue === "neutral" || expressionPlayed) return;
+      expressionPlayed = true;
+      // 听到同一结果时已经有反应，不在几秒内再播相同动作。
+      if (cue !== listeningCue) reactNow(cue);
+    };
+    ttsPlayer.setEmotion("neutral");
     while (budget.nextRound()) {
       if (budget.rounds > 1) setBubbleText(loading, "");
       // token 优化：记忆按场景/话题召回（≤6 条），而非全量注入 system prompt
@@ -2419,8 +2357,14 @@ async function sendTurn(text: string) {
         diaryBrief ? `【你最近写过的日记（只有主题，要全文就用 view_diary）】\n${diaryBrief}` : "",
         moodWeek ? `【这几天的情绪】${moodWeek}` : "",
       ].filter(Boolean).join("\n\n");
-      const ctxMemories = localTurn || !text.trim() ? [] : recallRelevantMemories({ userText: text }, true);
+      const ctxMemories = recalled;
       const langInstruction = buildLanguageInstruction(s.assistant.outputLanguage ?? "", { pinChinese: true });
+      // 换语言/方言后的第一轮：历史里整段都是旧说法，只靠"你现在用X"压不住，
+      // 额外压一条边界，明确"旧回复是旧设置，不要照着说"。
+      // 首次对话没有"上一轮"，但历史里可能全是旧方言：从当前设置反推一个边界出来。
+      const previousLanguage = lastReplyLanguage || (await lastHistoryLanguage(history));
+      const switchNote = buildLanguageSwitchNote(previousLanguage, s.assistant.outputLanguage ?? "");
+      lastReplyLanguage = s.assistant.outputLanguage ?? "";
       // 生图能力要和模型说清楚：没配生图接入就**当场如实说明**，别硬调工具再报"接口没连上"。
       // 生图现在是独立接入（自己的供应商/端点/Key），不再看对话端点"像不像能画图"。
       const imageCtx = imgState.ready
@@ -2431,7 +2375,17 @@ async function sendTurn(text: string) {
           ? "【生图能力】生图接入已选好供应商，但**还没填生图模型的 Key**。用户让你画图时，直接用一句话说清楚：生图还没配 Key，让他去「控制面板 → 小助手 → 生图模型接入」粘贴 Key。不要假装在画，也不要调用 generate_image。"
           : "【生图能力】**没有接入生图模型**（生图是独立接入，和对话模型分开）。用户让你画图时，直接用一句话说清楚：现在还不能画图，让他去「控制面板 → 小助手 → 生图模型接入」选个供应商、填 Key、获取模型列表。不要假装在画，也不要调用 generate_image。";
       const expiredNote = expiredTaskNote(history, Date.now());
-      const extraCtxWithLang =
+      // 回复前先想一下（失败/超时返回空串，绝不因此不回复）
+      const thinkNote = s.assistant.thinkMode && s.assistant.thinkMode !== "off" && budget.rounds === 1
+        ? await buildThinkNotes({
+            provider: s.assistant.provider,
+            apiKey,
+            model: s.assistant.model,
+            customBaseUrl: s.assistant.customBaseUrl,
+            userText: text,
+            deep: s.assistant.thinkMode === "deep",
+          })
+        : "";      const extraCtxWithLang =
         buildChatContext(s.assistant.nickname, s.assistant.outputLanguage ?? "") +
         (lifeCtx ? "\n\n" + lifeCtx : "") +
         "\n\n" + imageCtx + "\n\n" + recentImageBlock() +
@@ -2439,8 +2393,39 @@ async function sendTurn(text: string) {
         (autoScreenAttached ? "\n\n" + AUTO_SCREEN_NOTE : "") +
         (musicCtx ? "\n\n" + musicCtx : "") +
         (expiredNote ? "\n\n" + expiredNote : "") +
-        "\n\n" + turnReplyGuide(turn.intent, turn.replyToGreeting) + "\n\n" + langInstruction;
+        "\n\n" + turnReplyGuide(turn.intent, turn.replyToGreeting) + "\n\n" + ([presence.note, scopeGuide, memoryOutcomeGuide, switchNote, buildSpeechStyleNote(s.assistant.outputLanguage ?? ""), thinkNote.trim(),
+        // 让 AI 自己决定"哪个词该拖/该重"：它只标位置，毫秒和倍数由本地 DSP 算
+        shapeLine(pickShape(turnCount, undefined, lifeRuntime.promptMood())),
+        // 情绪的表达方式：话术 + 声音 + 括号里的动作（三条可同时出现，
+        // 动作写在（）里、朗读会跳过、但用户看得见）
+        (() => {
+          const mood = lifeRuntime.promptMood();
+          // 阶段由"情绪过去多久"推（半衰期仍由人设决定），强度高就用"重"的那种念法
+          const stage = stageFromAge(lifeRuntime.affectAgeRatio());
+          // 优先用 AI 上轮自己标的情绪（17 种都能落到表达表），没有才按心情兜底：
+          // 这样吃醋、内疚、得意、害羞这些也会真的被说出来，而不是只剩生气和开心。
+          const kind = (lastFeelKind ?? "") as ExprEmotion | "";
+          if (kind && Object.prototype.hasOwnProperty.call(EXPRESSIONS, kind)) {
+            const base = expressionPrompt(kind as ExprEmotion, turnCount, stage);
+            const mixed = mood <= -0.55 ? mixedMoodFor(kind, "hurt")
+              : kind === "angry" ? mixedMoodFor("angry", "warm") : undefined;
+            return mixed ? `${base}\n${mixedPrompt(mixed)}` : base;
+          }
+          if (mood <= -0.2) return expressionPrompt(lifeRuntime.upset() ? "angry" : "hurt", turnCount, stage);
+          if (mood >= 0.3) return expressionPrompt("happy", turnCount, stage);
+          return "";
+        })(),
+        recentRepeatNote(recentReplyTexts),
+        hookLine([...loadBond(Date.now()).shared.slice(-2).map((x) => x.detail)], turnCount),
+        habitsPrompt(habitList, habitAgoMap()),
+        "【动作旁白】想加动作就用全角括号写成（歪了歪头）这种，朗读时会跳过、气泡里看得见；一条回复最多一个，没有就不加。",
+        "【连发两条（可选）】如果这句话自然想分成两次说（先一句，再补一句），用 [[more]] 把后半句隔开；用户会看到两条消息。不是每次都分，只在真的顺口时才用。",
+        "【口癖（可选）】如果想给自己定一个新口癖，在回复末尾附 [[habit:词|为什么用它]]，用户看不到；最多提出一个，别每轮都提，最多留三个。",
+        FEEL_MARK_HINT,
+        "【语气标记（可选，用户看不到）】必要时可以用 [拖]词[/拖] 标「这个字拖长一点」、[重]词[/重] 标「这里加重」；一条回复最多 1~2 处，只在真要强调时才用，别解释这些标记。",
+        langInstruction].filter(Boolean).join("\n\n"));
 
+      let replyLead = "";
       const res = await chatStream(
         s.assistant.provider,
         apiKey,
@@ -2452,8 +2437,12 @@ async function sendTurn(text: string) {
         (delta) => {
           streamed = true;
           colorHook.push(delta);
-          // 情绪标签通常在开头几字就出现：先喂给 TTS，后面合成的句子就能带上语气
-          ttsPlayer.setEmotion(colorHook.lastEmotion());
+          if (speakingCue === "neutral" && replyLead.length < 160) {
+            replyLead = (replyLead + delta).slice(0, 160);
+            speakingCue = visibleReplyCue(replyLead, classifyAssistantEmotion);
+            reactToReply(speakingCue);
+          }
+          ttsPlayer.setEmotion(speakingCue);
           ttsPlayer.pushDelta(delta);
         },
         true,
@@ -2465,25 +2454,26 @@ async function sendTurn(text: string) {
           ...(screenshot.image ? { screenImage: screenshot.image } : {}),
           ...(imagesForTurn.length ? { userImages: imagesForTurn } : {}),
           // 没接入生图（或没填 Key）时干脆不暴露这个工具，模型就不会"先调一下试试"再报错
-          disabledTools: imgState.ready ? (editSources.length ? [] : ["edit_image"]) : ["generate_image", "edit_image"],
+          disabledTools: [...(!allowHistory ? ["search_chat_history"] : []), ...(presence.casualAttachment ? ["capture_screen"] : []), ...(imgState.ready ? (editSources.length ? [] : ["edit_image"]) : ["generate_image", "edit_image"])],
           extraTools: [...pluginRuntime.getOpenAITools(), ...getRegisteredTools()],
           // 画像 + 最近情绪只进本轮附加上下文：模型知道"这是什么样的人、最近过得怎样"，
           // 但不会被告知"有一份档案/记录"。turnNudge 是偶尔"顺口问一句"的旧事。
           profileText: [localTurn ? "" : personaContextBlock(), turnNudge, historyRecall].filter(Boolean).join("\n\n"),
           // 长聊之后补上被窗口切掉的旧对话，避免"聊到一半突然不认识你"
-          historySummary: localTurn ? "" : summaryBlock(chatSummary),
+          historySummary: skipRecall || scope || historicalConflict ? "" : summaryBlock(chatSummary),
           // 语言提醒只贴在本轮请求最后一行，不写进历史
           ...(langReminder ? { tailInstruction: langReminder } : {}),
           // 人设锚点：人设完整文本在 system 最前面，太远了，这里再补一句短提醒
           ...(personaAnchor ? { personaAnchor } : {}),
         },
       );
-      if (colorHook.lastEmotion() !== "neutral") streamEmo = colorHook.lastEmotion();
 
       if (res.toolCalls.length) {
         // 工具调用：执行后进入下一轮
         if (budget.rounds === 1 && !streamed) setBubbleText(loading, "");
         await handleToolCalls(res.toolCalls, loading, budget, screenshot, editSources);
+        speakingCue = "neutral";
+        ttsPlayer.setEmotion("neutral");
         continue;
       }
 
@@ -2491,7 +2481,29 @@ async function sendTurn(text: string) {
       const rawText = res.text;
       // 分离翻译：原文 + --- + 翻译
       const split = splitTranslation(rawText);
-      const mainText = split.main;
+      // 台词里可能带 [拖]…[/拖] / [重]…[/重] 韵律标记：显示、入历史、翻译都用剥掉标记的正文；
+      // 标记本身由语音那侧解析执行（pushDelta 收到的是流式原文，标记还在）。
+      // 情绪标记由 AI 自己判断（"这句话有没有伤到我"是语感，关键词表答不了），
+      // 这里剥掉它并记账；关键词表只作为模型没标记时的兜底。
+      const habitParsed = parseHabit(split.main);
+      const feelParsed = parseFeelMark(habitParsed.plain);
+      if (habitParsed.habit) {
+        habitList = addHabit(habitList, habitParsed.habit, Date.now());
+        saveHabits(habitList);
+        void invoke("debug_mark", { msg: `[habit] 新增口癖「${habitParsed.habit.word}」：${habitParsed.habit.reason}` }).catch(() => {});
+      }
+      const moreParsed = parseMore(feelParsed.plain);
+      const mainText = parseProsodyMarks(moreParsed.first).plain;
+      /** 第二条消息（[[more]] 之后那句）；没有就是空串 */
+      const extraText = parseProsodyMarks(moreParsed.second).plain;
+      if (feelParsed.feel) {
+        // 她这轮自己判断的情绪，下一轮就按它选表达方式（17 种都能落到表达表）
+        lastFeelKind = feelParsed.feel.kind;
+        lifeRuntime.applyFeel(feelParsed.feel, text);
+        if (isNegativeFeel(feelParsed.feel.kind)) reactNow("angry", true);
+        void invoke("debug_mark", { msg: `[feel] ${feelParsed.feel.kind} ${feelParsed.feel.intensity}` }).catch(() => {});
+      }
+      lastReplyText = mainText;
       let transText = split.trans;
       // 历史里**原文放前面**、中文翻译跟在 `---` 后面。
       // 只存中文翻译的话，模型看到自己历轮发言全是中文，下一轮就顺着中文回
@@ -2511,43 +2523,127 @@ async function sendTurn(text: string) {
         } catch { /* 忽略 */ }
       })();      // 情感反馈
       const finalEmo = classifyAssistantEmotion(mainText);
-      const aiEmo = finalEmo !== "neutral" ? finalEmo : streamEmo;
-      setBubbleText(loading, "");
-      bubbleBody(loading).append(document.createTextNode(aiEmo !== "neutral" ? `${emotionEmoji(aiEmo)} ${mainText}` : mainText));
-      if (transText) {
-        const div = document.createElement("div");
-        div.style.cssText = "font-size:11px;opacity:0.55;margin-top:4px;white-space:pre-wrap;";
-        div.textContent = transText;
-        bubbleBody(loading).appendChild(div);
-      } else if (outLang && outLang !== "zh-cn" && mainText) {
-        // 自动翻译：异步请求中文翻译
-        const transDiv = document.createElement("div");
-        transDiv.style.cssText = "font-size:11px;opacity:0.55;margin-top:4px;white-space:pre-wrap;";
-        transDiv.textContent = "翻译中...";
-        // 挂进正文层（不是气泡根）：译文要跟原文一起滚，否则长回复里译文会跑到滚动区外面
-        bubbleBody(loading).appendChild(transDiv);
-        (async () => {
-          try {
-            const t = await chatStream(
-              s.assistant.provider, apiKey, s.assistant.model,
-              [], "你是翻译器，把以下文本翻译成中文，只输出翻译结果：",
-              [], "", () => {}, false,
-              `翻译：${mainText}`,
-            );
-            transText = t.text.trim();
-            transDiv.textContent = transText;
-            // 历史里**原文必须留着**：只存中文翻译的话，模型看到自己历轮发言全是中文，
-            // 下一轮就顺着中文继续说（"设置日语却回中文"的另一半原因）。
-            // 用条目引用而不是 history[最后一条] —— 翻译是异步的，期间可能已经又插了新消息。
-            assistantEntry.content = `${mainText}\n---\n${transText}`;
-            saveHistory();
-          } catch {
-            transDiv.remove();
-          }
+      const aiEmo = finalEmo !== "neutral" ? finalEmo : speakingCue;
+      /**
+       * 一次性铺满气泡：正文 + 情绪 emoji + （方言）普通话对照 + （外语）中文翻译。
+       *
+       * 只调用一次：外面用 `paint` 把"什么时候出现"卡住（等语音开播），
+       * 这里只负责"出现时长什么样"。
+       */
+      let bubblePainted = false;
+      const paintBubble = (glossText: string) => {
+        if (bubblePainted) return;
+        bubblePainted = true;
+        // 有内容了才显形：空壳（只有小喇叭那种）不出现
+        revealBubble();
+        setBubbleText(loading, "");
+        bubbleBody(loading).append(document.createTextNode(aiEmo !== "neutral" ? `${emotionEmoji(aiEmo)} ${mainText}` : mainText));
+        // 方言：普通话对照跟原文同一个气泡、同一时刻出现（用户要"一起显示"）
+        if (glossText) {
+          const gdiv = document.createElement("div");
+          gdiv.style.cssText = "font-size:11px;opacity:0.55;margin-top:4px;white-space:pre-wrap;";
+          gdiv.textContent = `普通话对照：${glossText}`;
+          bubbleBody(loading).appendChild(gdiv);
+        }
+        if (transText) {
+          const div = document.createElement("div");
+          div.style.cssText = "font-size:11px;opacity:0.55;margin-top:4px;white-space:pre-wrap;";
+          div.textContent = transText;
+          bubbleBody(loading).appendChild(div);
+        } else if (!isChineseOutput(outLang) && mainText) {
+          // 外语：自动翻译（异步补在下面，正文已经一次性出来了）
+          const transDiv = document.createElement("div");
+          transDiv.style.cssText = "font-size:11px;opacity:0.55;margin-top:4px;white-space:pre-wrap;";
+          transDiv.textContent = "翻译中...";
+          bubbleBody(loading).appendChild(transDiv);
+          (async () => {
+            try {
+              const t = await chatStream(
+                s.assistant.provider, apiKey, s.assistant.model,
+                [], "你是翻译器，把以下文本翻译成中文，只输出翻译结果：",
+                [], "", () => {}, false,
+                `翻译：${mainText}`,
+              );
+              transText = t.text.trim();
+              transDiv.textContent = transText;
+              // 历史里**原文必须留着**：只存中文翻译的话，模型看到自己历轮发言全是中文，
+              // 下一轮就顺着中文继续说（"设置日语却回中文"的另一半原因）。
+              assistantEntry.content = `${mainText}\n---\n${transText}`;
+              saveHistory();
+            } catch {
+              transDiv.remove();
+            }
+          })();
+        }
+      };
+
+      // 方言 → 普通话对照：跟原文一起出现，所以要在"亮相"之前拿到（最多等 3 秒）
+      const needGloss = isDialect(outLang) && s.tts.dialectGloss !== false && Boolean(mainText);
+      const glossPromise: Promise<string> = needGloss
+        ? chatStream(
+            s.assistant.provider, apiKey, s.assistant.model,
+            // 待翻译的原文必须走 **user 消息**：以前塞在 extraContext 里，模型把它当对话，
+            // 于是回了"好的，把方言发给我吧"这种话（被用户截图抓到）。规则写在 system。
+            [{ role: "user", content: mainText }],
+            "你是方言转普通话的翻译器：把用户这句话改写成通顺的普通话，只输出改写后的句子本身。不要解释、不要回应内容、不要加引号、不要加前缀。",
+            [], "", () => {}, false,
+            "",
+          ).then((g) => {
+            const t = g.text.trim().replace(/^[「『"']+|[」』"']+$/g, "").trim();
+            // 明显是在"对话"而不是"翻译"：宁可这次不显示对照，也别给用户看一句莫名其妙的话
+            if (!t) return "";
+            if (/^(好的|可以|没问题|收到|明白了|请把|把方言)/.test(t)) return "";
+            if (/发给我|改成普通话|翻译成|方言原话/.test(t)) return "";
+            return t;
+          }).catch(() => "")
+        : Promise.resolve("");
+
+      // 连发第二条：先出第一条，第二条紧跟着出现（第一条还在屏幕上），
+      // 第一条按自己的阅读时长淡出，第二条继续留着。
+      if (extraText) {
+        window.setTimeout(() => {
+          const second = addBubble("ai", extraText);
+          scheduleFade(second, readingHoldMs(extraText, 5000));
+        }, 600);
+        scheduleFade(loading, readingHoldMs(mainText, 4000));
+      }
+      recentReplyTexts = [...recentReplyTexts, mainText].slice(-6);
+      const usedHabit = habitList.find((h) => mainText.includes(h.word) || extraText.includes(h.word));
+      if (usedHabit) habitUsedTurn[usedHabit.word] = turnCount;
+
+      if (speechSync) {
+        // 等两件事：①语音真的开口（第一段开始播）；②方言对照回来了。
+        // 都齐了再一次性显示；等不到就按超时兜底，绝不把文字扣住不放。
+        const t0 = Date.now();
+        void (async () => {
+          const glossText = await Promise.race([
+            glossPromise,
+            new Promise<string>((resolve) => { window.setTimeout(() => resolve(""), 3000); }),
+          ]);
+          const waitStart = () => {
+            if (speechStarted || Date.now() - t0 > 3000) {
+              paintBubble(glossText);
+              return;
+            }
+            window.setTimeout(waitStart, 80);
+          };
+          waitStart();
         })();
+      } else {
+        // 没开语音：文字该立刻出现，对照回来再补一行（观感和打字机无关）
+        paintBubble("");
+        if (needGloss) {
+          void glossPromise.then((g) => {
+            if (!g) return;
+            const gdiv = document.createElement("div");
+            gdiv.style.cssText = "font-size:11px;opacity:0.55;margin-top:4px;white-space:pre-wrap;";
+            gdiv.textContent = `普通话对照：${g}`;
+            bubbleBody(loading).appendChild(gdiv);
+          });
+        }
       }
       if (aiEmo !== "neutral") {
-        reactNow(aiEmo);
+        reactToReply(visibleReplyCue(mainText.trimEnd() + (/[。！？!?]$/.test(mainText.trimEnd()) ? "" : "。"), classifyAssistantEmotion));
         boostMood(aiEmo);
       }
       // 颜色：识别不到情绪时用当前心情兜底，避免大部分回复都是白气泡
@@ -2571,6 +2667,7 @@ async function sendTurn(text: string) {
       const cmd = extractCommand(mainText);
       if (cmd) {
         setBubbleText(loading, stripCommand(mainText) || "(执行中…)");
+        revealBubble();
         await handleToolCalls(
           [{ id: `cmd_${Date.now()}`, name: "run_shell", args: { command: cmd } }],
           loading,
@@ -2589,24 +2686,25 @@ async function sendTurn(text: string) {
     }
     saveHistory();
     ttsPlayer.flush();
+    const speakingEpoch = conversationEpoch;
+    ttsPlayer.onIdle(() => {
+      if (conversationEpoch === speakingEpoch) ttsPlayer.setEmotion("neutral");
+    });
 
-    // P3 主动学习：每攒够 6 条新消息提取一次（后台运行，不阻塞 UI）。
-    // 以前用 `history.length % 5 === 0`：tool 调用会让长度跳着涨，同一余数在长会话里反复命中，
-    // 提取次数不可控；改成按"自上次以来新增条数"触发。
-    const correcting = pendingCorrection;
-    pendingCorrection = false;
-    if (history.length - lastExtractedAt >= 6 || correcting) {
-      lastExtractedAt = history.length;
-      void extractMemoriesFromChat(s, apiKey, correcting);
-    }
     // 每轮记一个情绪采样（判断"他这几天状态怎么样"用）
     sampleMoodNow();
-    if (!getBubbleText(loading).trim()) setBubbleText(loading, "(空回复)");
+    // 不再塞「(空回复)」这种占位（用户明确不要）：真没产出就当成极短气泡直接收掉。
+    const emptyReply = !lastReplyText.trim();
     // 回复说完就淡出（用户要求：「两段话说完了气泡也没有消失」）。
     // 以前这里刻意不淡出，气泡就一直挂到下一轮、把桌宠挡个正着。
     // 语音开着就等这一段播完再按字数计时（onIdle 只在「队列空且未在播」时触发一次，
     // 合成失败/没排上队时永不触发 -> 120 秒兜底）；语音关着直接按字数计时。
-    if (ttsPlayer.configured) {
+    if (emptyReply) {
+      // 空回复：不显示任何占位文字，0.4 秒后自己消失（也不再等语音）。
+      // 顺手在日志里留一笔：到底是模型真没吐字、还是被解析/工具轮吃掉了，事后能查。
+      void invoke("debug_mark", { msg: "[chat] 空回复（模型没吐字或被工具轮吃掉）" }).catch(() => {});
+      scheduleFade(loading, 400);
+    } else if (ttsPlayer.configured) {
       let armed = false;
       const arm = () => {
         if (armed) return;
@@ -2643,6 +2741,7 @@ async function sendTurn(text: string) {
       notifyHttpError(friendly);
     }
     setBubbleText(loading, friendly);
+    revealBubble();
     loading.dataset.emotion = "worried";
     // 出错时桌宠也难过一下，但不消耗任何 token
     reactNow("worried");
@@ -2830,33 +2929,6 @@ async function handleToolCalls(calls: ToolCall[], loading: HTMLElement, budget: 
         tool_call_id: tc.id,
         content: withHint(truncateToolResult(tc.name, result), repeatHint),
       });
-      continue;
-    }
-    if (tc.name === "remember") {
-      const content = String(tc.args.content ?? "").trim();
-      const category = String(tc.args.category ?? "other") as MemoryEntry["category"];
-      const importance = Math.min(3, Math.max(1, Number(tc.args.importance) || 2)) as MemoryEntry["importance"];
-      if (content) {
-        // 走统一的增删改层：同一件事换个说法不会存成两条，超上限按重要度淘汰
-        const res = applyMemoryOps(
-          memory,
-          [{ op: "add", content, category, importance }],
-          { keywordsOf: extractKeywords, maxCount: MEM_LIMIT, source: "user_said" },
-        );
-        memory = res.memory;
-        pushHistory({ role: "tool", tool_call_id: tc.id, content: res.added ? "已记住" : "已更新记忆" });
-        saveMemory();
-        // handleToolCalls 没有 apiKey：Key 缓存在 ensureApiKey 里，这里异步取一次
-        void (async () => {
-          try {
-            const key = await ensureApiKey();
-            // importance=1 是用户亲口给的核心信息，立刻重算画像，不等攒满 6 条
-            if (key) void synthesizeUserProfile(loadSettings(), key, importance === 1);
-          } catch { /* 忽略 */ }
-        })();
-      } else {
-        pushHistory({ role: "tool", tool_call_id: tc.id, content: "内容为空" });
-      }
       continue;
     }
     if (tc.name === "delete_wrong_history") {
@@ -3320,70 +3392,6 @@ async function handleToolCalls(calls: ToolCall[], loading: HTMLElement, budget: 
   }
 }
 
-/** 从中文文本中提取关键词（简单规则，不依赖分词库） */
-function extractKeywords(text: string): string[] {
-  // 提取引号内容、2-6字中文词组、英文单词
-  const keywords: string[] = [];
-  // 引号内容
-  const quoted = text.match(/[""「」『』]([^""「」『』]{1,20})[""「」『』]/g);
-  if (quoted) keywords.push(...quoted.map(q => q.slice(1, -1)));
-  // 英文单词
-  const english = text.match(/[a-zA-Z]{2,}/g);
-  if (english) keywords.push(...english.map(w => w.toLowerCase()));
-  // 中文2-6字片段（滑动窗口取高频）
-  const cnRuns = text.match(/[\u4e00-\u9fff]{2,}/g);
-  if (cnRuns) {
-    for (const run of cnRuns) {
-      for (let len = Math.min(6, run.length); len >= 2; len--) {
-        for (let i = 0; i <= run.length - len; i++) {
-          keywords.push(run.slice(i, i + len));
-        }
-      }
-    }
-  }
-  return [...new Set(keywords)].slice(0, 20);
-}
-
-/**
- * 根据当前场景召回相关记忆。
- *
- * 具体打分逻辑搬到了 memoryRank.ts（纯函数 + 单测）：BM25 + 近义扩展 + 2-gram 相似度，
- * 解决"用户说加班到三点、 памяти里有熬夜却召不回"的问题。
- */
-/**
- * 把刚写完的日记里"明确的、具体的事件"吸收进记忆库。
- *
- * 为什么要专门做这一步：日记和记忆原本各存各的，她日记里写着"今天他终于把论文交了"，
- * 聊天时却完全想不起来。这里只抽事实、不抽感想，带日期入记忆，并做相似度去重
- * （同一天补写、重复启动都不会灌进去一堆重复条目）。
- */
-export function absorbDiaryFacts(entries: { date: string; content: string }[]): number {
-  if (!entries.length) return 0;
-  loadMemory();
-  let added = 0;
-  const now = Date.now();
-  for (const entry of entries) {
-    for (const fact of extractDiaryFacts(entry)) {
-      const line = memoryLineFor(fact);
-      const dup = memory.some((m) => textSimilarity(m.content, line) > 0.82);
-      if (dup) continue;
-      memory.push({
-        id: `diary_${entry.date}_${added}_${now}`,
-        category: "event",
-        content: line,
-        keywords: ["日记", entry.date],
-        source: "ai_inferred",
-        createdAt: now,
-        lastUsedAt: now,
-        importance: 2,
-      });
-      added += 1;
-    }
-  }
-  if (added > 0) saveMemory();
-  return added;
-}
-
 function recallRelevantMemories(context: {
   timeOfDay?: string;
   currentApp?: string;
@@ -3391,8 +3399,7 @@ function recallRelevantMemories(context: {
   idleMinutes?: number;
   userText?: string;
 }, requireMatch = false): MemoryEntry[] {
-  if (memory.length === 0) return [];
-  return rankMemories(memory, context, { limit: 4, minScore: 5, requireMatch }).map((r) => r.entry);
+  return rankMemories(recallableMemories().filter(e => e.status === "active" && !e.scope), context, { limit: 4, minScore: 5, requireMatch }).map((r) => r.entry);
 }
 
 /**
@@ -3409,110 +3416,59 @@ function backgroundEndpoint(s: any): { base: string; model: string } | null {
   return { base, model };
 }
 
-/** P3 主动学习：从最近对话中提取用户信息，后台轻量调用 */
-async function extractMemoriesFromChat(s: any, apiKey: string, correcting = false) {
-  // 满了先按"最琐碎 + 最久没用"淘汰，而不是从此停止学习（长期使用必然会撞上限）
-  pruneMemory();
-  const recentMsgs = history.slice(-12).filter(m => m.role === "user" || m.role === "assistant");
-  if (recentMsgs.length < 3) return;
-  const transcript = recentMsgs.map(m => `${m.role}: ${m.content}`).join("\n");
-  // 提取器能看到已有记忆的 id，才能判断"这是新信息 / 该改旧的 / 旧的已经不作数了"。
-  // 只输出 add 的话，事实一变新旧会同时留着，模型看到互相矛盾的记忆只能瞎猜。
-  const extractPrompt = [
-    {
-      role: "system",
-      content:
-        "你是记忆整理器。看过这位用户的已有记忆和最近对话，决定要怎么更新记忆库，只输出 JSON：\n" +
-        '{"ops":[{"op":"add","content":"…","category":"…","importance":2}]}\n' +
-        "三种操作：\n" +
-        "- add：新出现的信息（偏好/习惯/作息/关系/计划/情绪倾向）。\n" +
-        "- update：已有记忆需要修正、补充、或事实变了 —— 必须带 id，content 写新的完整说法。\n" +
-        "- delete：用户否认了某条，或那件事已经不成立 —— 必须带 id。\n" +
-        "规则：\n" +
-        "1. 同一件事只留一条，不要换个说法再 add 一遍；用户纠正你时 update 对应那条。\n" +
-        "2. 事实发生变化（换工作、搬家、宠物送人、项目结束）用 update 覆盖旧结论，不要两条并存。\n" +
-        "3. category: identity/preference/habit/schedule/relationship/event/other；importance: 1=核心(称呼/身份/长期偏好) 2=重要 3=琐碎。\n" +
-        "4. 只记用户本人的信息，不要把助理自己说的话当事实，也不要记这次的临时任务细节。\n" +
-        "5. 没有值得记的就输出 {\"ops\":[]}。只输出 JSON，不要解释。\n" +
-        (correcting
-          ? "6. 用户这一轮明确在纠正你或否认某件事：优先 update 或 delete 相关旧记忆，绝对不要新增一条与旧结论并存的记忆。"
-          : ""),
-    },
-    {
-      role: "user",
-      content: `已有记忆（id 可用于 update/delete）：\n${formatMemoryForExtractor(memory)}\n\n最近对话：\n${transcript}`,
-    },
-  ];
-  try {
-    // 端点解析见 backgroundEndpoint：非 custom 也按实际 provider 走（曾因硬编码 DeepSeek 静默失败）
-    const ep = backgroundEndpoint(s);
-    if (!ep) return;
-    const { base, model } = ep;
-    const res = await fetch(`${base}/chat/completions`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({ model, messages: extractPrompt, temperature: 0.1 }),
-    });
-    if (!res.ok) return;
-    const json = await res.json();
-    const text = json.choices?.[0]?.message?.content ?? "";
-    const ops = parseMemoryOps(text);
-    if (!ops.length) return;
-    const applied = applyMemoryOps(memory, ops, {
-      keywordsOf: extractKeywords,
-      maxCount: MEM_LIMIT,
-      source: "ai_inferred",
-    });
-    if (!applied.changed) return;
-    memory = applied.memory;
-    saveMemory();
-    // 有新素材就（按阈值）重算画像：这一步才是"越聊越懂他"的来源。
-    // 用户刚纠正过就直接重算，别让画像带着旧结论再撑半天。
-    void synthesizeUserProfile(s, apiKey, correcting);
-    // 顺带补算向量做语义查重（后台，端点不支持就当天停手）
-    void refreshMemoryEmbeddings(s, apiKey);
-  } catch { /* 静默失败，不影响用户体验 */ }
+function logMemoryFailure(_: unknown): void {
+  // 不记录内容、模型响应或参与整理的历史。
+  console.debug("[记忆] 本次后台操作未完成");
 }
 
-/**
- * 用户画像提炼：把零散记忆重写成"这是个什么样的人"，后台跑，不阻塞对话、不弹任何提示。
- *
- * 用户明确要求画像**不在软件里直接查看**，所以这里没有任何 UI 出口 —— 画像只进 system prompt，
- * 由模型在聊天里自然地"侧面体现"。失败一律静默：画像只是锦上添花，坏掉不能影响正常聊天。
- */
-let profileSynthesizing = false;
-async function synthesizeUserProfile(s: any, apiKey: string, force = false) {
-  if (profileSynthesizing) return;
-  // force：用户刚亲口给了核心信息（称呼/身份这类），别等攒够 6 条，立刻重算一次
-  if (force) {
-    if (memory.length < 3) return;
-  } else if (!shouldSynthesize(userProfile, memory.length)) {
-    return;
-  }
-  const ep = backgroundEndpoint(s);
-  if (!ep) return;
-  profileSynthesizing = true;
-  try {
-    const res = await fetch(`${ep.base}/chat/completions`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({
-        model: ep.model,
-        messages: buildProfileMessages(memory, userProfile),
-        temperature: 0.3,
-      }),
+function memoryModel(settings: ReturnType<typeof loadSettings>, key: string): ReflectModel | null {
+  const endpoint = backgroundEndpoint(settings);
+  if (!endpoint || !isProviderReady(settings.assistant, key)) return null;
+  return async (messages, signal) => {
+    const timeout = AbortSignal.timeout(30_000);
+    const res = await fetch(`${endpoint.base}/chat/completions`, {
+      method: "POST", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+      body: JSON.stringify({ model: endpoint.model, messages, temperature: 0.1 }),
     });
-    if (!res.ok) return;
+    if (!res.ok) throw new Error("记忆模型请求未完成");
     const json = await res.json();
-    const text = json.choices?.[0]?.message?.content ?? "";
-    const next = parseProfileResponse(text, userProfile, memory.length);
-    if (next) {
-      userProfile = next;
-      saveUserProfile();
+    const content = json?.choices?.[0]?.message?.content;
+    const input = json?.usage?.prompt_tokens;
+    const output = json?.usage?.completion_tokens;
+    memoryMetric("reflection", {
+      input: Number.isFinite(input) ? input : estimateTokens(JSON.stringify(messages)),
+      output: Number.isFinite(output) ? output : estimateTokens(typeof content === "string" ? content : ""),
+      estimated: Number(!Number.isFinite(input) || !Number.isFinite(output)),
+    });
+    return content;
+  };
+}
+
+let memoryWork: AbortController | null = null;
+let memoryRetryAt = 0;
+let memoryFailures = 0;
+async function runMemoryMaintenance(): Promise<void> {
+  if (busy || sending || clearingHistory || proactivePending || memoryWork || Date.now() < memoryRetryAt) return;
+  const settings = loadSettings();
+  if (!settings.assistant.enabled) return;
+  const work = new AbortController();
+  memoryWork = work;
+  try {
+    const key = await ensureApiKey();
+    if (work.signal.aborted) return;
+    const model = memoryModel(settings, key);
+    if (model) await reflectInBackground(model, work.signal);
+    if (!isUserConversationActive() && !work.signal.aborted) await dreamInBackground(work.signal);
+    memoryFailures = 0;
+  } catch (e) {
+    if (!work.signal.aborted) {
+      memoryRetryAt = Date.now() + Math.min(120_000, 15_000 * 2 ** ++memoryFailures);
+      memoryMetric("retry", { failures: memoryFailures });
+      logMemoryFailure(e);
     }
-  } catch { /* 静默失败 */ } finally {
-    profileSynthesizing = false;
   }
+  finally { memoryWork = null; }
 }
 
 /**
@@ -3530,6 +3486,7 @@ async function updateChatSummary(s: any, apiKey: string) {
   const ep = backgroundEndpoint(s);
   if (!ep) return;
   summaryRunning = true;
+  const base = chatSummary;
   try {
     const res = await fetch(`${ep.base}/chat/completions`, {
       method: "POST",
@@ -3543,7 +3500,8 @@ async function updateChatSummary(s: any, apiKey: string) {
     if (!res.ok) return;
     const json = await res.json();
     const text = json.choices?.[0]?.message?.content ?? "";
-    const next = parseSummaryResponse(text, chatSummary.text, nextCoveredCount);
+    if (chatSummary !== base) return;
+    const next = parseSummaryResponse(text, base.text, nextCoveredCount);
     if (next) {
       chatSummary = next;
       saveChatSummary();
@@ -3650,6 +3608,7 @@ async function generateProactive(cancelled: () => boolean): Promise<boolean> {
 
   // 召回相关记忆（桌宠自己的窗口不当作"主人在用的软件"）
   const currentApp = rawWindow && !isOwnWindow(rawWindow) ? appNameFromTitle(rawWindow) : "";
+  await loadLongMemory().catch(logMemoryFailure);
   const recallRaw = recallRelevantMemories({ timeOfDay, currentApp, currentTitle: rawWindow });
   // 记忆按时间分类过滤：上午的"正在上网课"到了晚上就不该再提（现场情境已过期），
   // 太久远的小事也不再翻出来——这正是"提不提"的判断，见 mentionScore.ts
@@ -3673,6 +3632,7 @@ async function generateProactive(cancelled: () => boolean): Promise<boolean> {
   const greetLog = loadGreetingLog();
   const previous = previousUnansweredGreeting(greetLog, Date.now());
   const todayTopics = recentGreetingTopics(greetLog, Date.now(), 3);
+  const sharedThread = previous ? null : sharedGreetingThread(history, greetLog.flatMap(r => r.sharedThreadKey ? [r.sharedThreadKey] : []), Date.now());
   const prompt = buildGreetingPrompt({
     lifeBlock: greetingLifeBlock(),
     timeStr,
@@ -3684,6 +3644,8 @@ async function generateProactive(cancelled: () => boolean): Promise<boolean> {
     outputLanguage: outLang,
     previousGreeting: previous ? { summary: previous.summary, greeting: previous.greeting } : null,
     recentGreetingTopics: todayTopics,
+    sharedThread: sharedThread?.quote,
+    registerReminder: !isChineseOutput(outLang) ? "" : conversationReplyReminder(outLang, conversationRegister),
   }) + (getProactiveContext() ? `\n\n${getProactiveContext()}` : "");
 
 
@@ -3714,11 +3676,6 @@ async function generateProactive(cancelled: () => boolean): Promise<boolean> {
     const deliveredAt = Date.now();
     lifeRuntime.markDelivered(mainText, deliveredAt);
 
-    for (const m of relevantMemories) {
-      const orig = memory.find(e => e.id === m.id);
-      if (orig) orig.lastUsedAt = Date.now();
-    }
-    saveMemory();
     boostMood("greeting_sent");
     // 问候也是观察用户状态的机会：顺便记一个情绪采样点
     sampleMoodNow();
@@ -3731,19 +3688,23 @@ async function generateProactive(cancelled: () => boolean): Promise<boolean> {
       div.textContent = transText;
       bubbleBody(bubble).appendChild(div);
     }
+    const emo = visibleReplyCue(mainText.trimEnd() + (/[。！？!?]$/.test(mainText.trimEnd()) ? "" : "。"), classifyAssistantEmotion);
+    ttsPlayer.setMoodTone(lifeRuntime.voiceTone());
+    ttsPlayer.setEmotion(emo);
+    reactNow(emo);
     ttsPlayer.pushDelta(mainText);
     ttsPlayer.flush();
-
-    const finalEmo = classifyAssistantEmotion(mainText);
-    const emo = finalEmo !== "neutral" ? finalEmo : "love";
-    reactNow(emo);
+    const speakingEpoch = conversationEpoch;
+    ttsPlayer.onIdle(() => {
+      if (conversationEpoch === speakingEpoch) ttsPlayer.setEmotion("neutral");
+    });
     bubble.dataset.emotion = bubbleEmotion(emo);
 
     // 关键：主动问候也是正常对话，必须写进主历史并标【问候】，
     // 这样用户下一句回复时，模型知道"自己刚刚主动说过什么"。
     pushHistory({ role: "assistant", content: markGreetingForHistory(greeting), ts: deliveredAt });
     saveHistory();
-    recordGreeting(parsed.summary || mainText.slice(0, 80), mainText);
+    recordGreeting(parsed.summary || mainText.slice(0, 80), mainText, sharedThread?.key);
 
     if (ttsPlayer.configured) {
       ttsPlayer.onIdle(() => scheduleFade(bubble, 3000));
@@ -3761,6 +3722,8 @@ async function generateProactive(cancelled: () => boolean): Promise<boolean> {
 /** 抽卡点评：用户关闭抽卡面板后，让 AI 根据卡牌结果发表评论（不污染聊天历史） */
 export async function triggerCardCommentary(card: { rarity: string; theme: string; baseText: string; aiText: string }) {
   if (busy) return;
+  // 抽卡是"一起做过的事"：记进关系账本，之后她会用"上次你抽到那张…"当由头
+  saveBond(noteShared(loadBond(), `抽到过一张${card.rarity}卡（${card.theme.slice(0, 10)}）`));
   const s = loadSettings();
   const apiKey = await ensureApiKey();
   if (!s.assistant.enabled || !isProviderReady(s.assistant, apiKey)) return;
@@ -3777,7 +3740,7 @@ export async function triggerCardCommentary(card: { rarity: string; theme: strin
   const colorHook = makeStreamColorHook(bubble);
   try {
     // enableTools=false：点评不需要工具，省 token
-    await chatStream(s.assistant.provider, apiKey, s.assistant.model, tmpHistory, s.assistant.persona, memory, s.assistant.customBaseUrl, (d) => {
+    await chatStream(s.assistant.provider, apiKey, s.assistant.model, tmpHistory, s.assistant.persona, [], s.assistant.customBaseUrl, (d) => {
       colorHook.push(d);
       ttsPlayer.pushDelta(d);
     }, false, langInstruction);
@@ -3814,9 +3777,9 @@ export async function triggerCardCommentary(card: { rarity: string; theme: strin
     lifecycleOnClose?.();
   }
 }
-// 记忆初始化
-loadMemory();
-loadUserProfile();
+// 后台反思只处理已显式入队的增量，不自动上传旧聊天档案。
+void loadLongMemory().catch(logMemoryFailure);
+window.setInterval(() => void runMemoryMaintenance(), 15_000);
 loadChatSummary();
 loadMoodSamples();
 loadNudgeState();

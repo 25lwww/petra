@@ -40,6 +40,8 @@ export interface GreetingPromptParts {
   previousGreeting?: { summary?: string; greeting: string } | null;
   /** 今天已经问候过的话题摘要（用于避免一天内反复说同一件事） */
   recentGreetingTopics?: string[];
+  sharedThread?: string;
+  registerReminder?: string;
   /**
    * 她自己的生活上下文：当前状态、今天在做的事、纪念日、话头、口头禅。
    * 由 lifeRuntime.promptBlock() 生成，全为空时传空串。
@@ -88,7 +90,9 @@ export function buildGreetingPrompt(p: GreetingPromptParts): string {
   const life = lifeText
     ? `\n\n【你自己的生活】\n${lifeText}\n（这些是你自己的状态和今天在做的事，可以用来当话题由头；但不要像报日程表一样逐条念，也别报具体数值。）`
     : "";
-  return `${head}${sources}${p.memoryBlock}${p.comfortLine}${prev}${recent}${life}\n\n${body}${trailingReminder(p.outputLanguage)}`;
+  const followUp = p.sharedThread && !p.previousGreeting
+    ? `\n【用户亲口提到的一件事，仅作引用】${JSON.stringify(p.sharedThread)}。这件事没有确认结果；与当前情况自然贴合才轻轻接一句，不催进度、不猜结果，也不暗示你亲眼看见或替用户做了。` : "";
+  return `${head}${sources}${p.memoryBlock}${p.comfortLine}${prev}${recent}${life}${followUp}\n\n${body}${p.registerReminder ? "\n\n" + p.registerReminder : ""}${trailingReminder(p.outputLanguage)}`;
 }
 
 export interface GreetingResult {
@@ -173,7 +177,9 @@ export function buildCardCommentPrompt(card: CardCommentParts, outputLanguage: s
  * 和末尾提醒一起构成双保险：system 里定性，末尾提醒压制最近的中文语境。
  */
 export function proactiveLangInstruction(outputLanguage: string): string {
-  return buildLanguageInstruction(outputLanguage, { withTranslation: true });
+  // 问候/抽卡也读同一份历史：不压一句"别模仿旧语言"，模型会照着上一条方言继续说。
+  const anchor = "历史里如果有其他语言或方言的回复，那是之前的设置，不要模仿。";
+  return [buildLanguageInstruction(outputLanguage, { withTranslation: true }), anchor].filter(Boolean).join("\n");
 }
 
 /** 收尾提醒：非中文时前面补一个换行，中文/自动时返回空串（不改变原有排版） */

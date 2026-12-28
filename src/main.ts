@@ -1,82 +1,14 @@
 import { imageCapability, imageCapabilityKey } from "./assistant/imageEditing";
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
-import { getCurrentWindow, LogicalPosition, PhysicalPosition, availableMonitors, primaryMonitor } from "@tauri-apps/api/window";
+import { getCurrentWindow, LogicalPosition, PhysicalPosition } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 
-// ---------- 前端日志：把"看不见的"错误也写进 lasted.log ----------
-// 只弹提示不记日志的话，用户遇到问题时日志里一行都没有，事后完全无法排查。
-// 这里统一收三类：未捕获异常、资源加载失败、console.error/warn。
-const FRONTEND_ERROR_CLASS = "fe-error-banner";
+import { installFrontendLogging } from "./ui/frontendLog";
 
-/** 一分钟内最多写多少行前端日志（防止某个报错在循环里把日志刷爆） */
-const FE_LOG_MAX_PER_MIN = 40;
-let feLogWindowStart = Date.now();
-let feLogCount = 0;
-let feLogLast = "";
+// 安装前端日志 / 错误提示（未捕获异常、资源加载失败、console.error/warn）
+installFrontendLogging();
 
-function feFormat(value: unknown): string {
-  if (value instanceof Error) return `${value.name}: ${value.message}\n${value.stack ?? ""}`;
-  if (typeof value === "string") return value;
-  try {
-    const s = JSON.stringify(value);
-    return s && s.length < 600 ? s : String(value);
-  } catch {
-    return String(value);
-  }
-}
-
-/** 写一行前端日志到 lasted.log（带限流 + 连续重复合并） */
-function logFrontend(tag: string, text: string): void {
-  const now = Date.now();
-  if (now - feLogWindowStart > 60_000) {
-    feLogWindowStart = now;
-    feLogCount = 0;
-  }
-  if (feLogCount++ > FE_LOG_MAX_PER_MIN) return;
-  // 换行压成 |，免得日志被一条异常撕成十几行
-  const line = text.replace(/\s*\n\s*/g, " | ").slice(0, 1500);
-  if (line === feLogLast) return; // 连续重复只记一次
-  feLogLast = line;
-  void invoke("debug_mark", { msg: `[frontend:${tag}] ${line}` }).catch(() => {});
-}
-
-function showFrontendError(label: string, detail: string, background: string): void {
-  logFrontend("exception", `${label}: ${detail}`);
-  // 连环报错时最多留 3 条，避免把整个窗口刷满
-  if (document.querySelectorAll(`.${FRONTEND_ERROR_CLASS}`).length >= 3) return;
-  const div = document.createElement("div");
-  div.className = FRONTEND_ERROR_CLASS;
-  div.style.cssText = `position:fixed;top:10px;left:10px;right:10px;background:${background};color:#fff;padding:10px 34px 10px 10px;font-size:12px;z-index:99999;white-space:pre-wrap;border-radius:6px;`;
-  div.textContent = `${label}: ${detail}`;
-  const close = document.createElement("button");
-  close.textContent = "✕";
-  close.title = "关闭（完整信息已写入日志 lasted.log）";
-  close.style.cssText = "position:absolute;top:6px;right:8px;background:transparent;border:0;color:#fff;font-size:14px;cursor:pointer;padding:2px 4px;";
-  close.addEventListener("click", () => div.remove());
-  div.appendChild(close);
-  document.body?.appendChild(div);
-}
-
-window.addEventListener("error", (e) => {
-  showFrontendError("启动错误", `${e.message}\n${e.error?.stack || ""}`, "#ff0000");
-});
-window.addEventListener("unhandledrejection", (e) => {
-  const reason = e.reason as { message?: string; stack?: string } | undefined;
-  showFrontendError("Promise错误", reason?.stack || reason?.message || String(e.reason), "#ff6600");
-});
-// 资源加载失败（图片/音频/脚本 404）不会冒泡到 window，只能在捕获阶段拿到；
-// 这类错误以前完全无感（表现为"没声音/没图"），现在至少日志里有记录。
-window.addEventListener(
-  "error",
-  (e) => {
-    const el = e.target as (HTMLElement & { src?: string; href?: string }) | null;
-    if (!el || typeof el.tagName !== "string") return; // 普通 JS 异常已在上面处理
-    const url = el.src || el.href || "";
-    logFrontend("resource", `<${el.tagName.toLowerCase()}> 加载失败：${url || "(无地址)"}`);
-  },
-  true,
-);
 // 心跳：Rust 侧看门狗据此判断界面是否还活着。
 // WebView 渲染进程崩溃或主线程被长任务堵死时，JS 一个错误都发不出来，
 // 只有"心跳停了"能留下线索（见 lib.rs 的 spawn_heartbeat_watchdog）。
@@ -85,19 +17,6 @@ window.setInterval(() => {
   void invoke("app_heartbeat").catch(() => {});
 }, 5000);
 
-// console.error / console.warn 也进日志：库和第三方代码往往只打控制台不抛异常
-for (const level of ["error", "warn"] as const) {
-  const original = console[level].bind(console);
-  console[level] = (...args: unknown[]) => {
-    try {
-      logFrontend(`console.${level}`, args.map(feFormat).join(" "));
-    } catch {
-      /* 日志本身不能影响主流程 */
-    }
-    original(...args);
-  };
-}
-
 import { AudioAnalyzer } from "./audio/AudioAnalyzer";
 import { BehaviorEngine } from "./autonomous/BehaviorEngine";
 import { idleDriver, type PetDriver, type PetView } from "./live2d/PetDriver";
@@ -105,6 +24,8 @@ import { Rigged2DView } from "./live2d/psd/Rigged2DView";
 import { listActions } from "./live2d/actions";
 import { setupTrashDrop } from "./features/trash/TrashHandler";
 import { setupContextMenu, type MenuItemSpec } from "./ui/ContextMenu";
+import { normalizeShortcutKey, buildAccelerator } from "./ui/hotkeyFormat";
+import { WIN, currentLogicalPos, isWindowPosOnScreen, centerOfPrimaryMonitor } from "./ui/windowPlacement";
 import { openSettingsPanel, closeSettingsPanel } from "./ui/SettingsPanel";
 import { startFullscreenWatcher, isFullscreenNow } from "./utils/fullscreen";
 import { loadFeatureSettings } from "./features/settings/FeatureSettings";
@@ -120,12 +41,14 @@ import { toast } from "./ui/Toast";
 import { holdWake, releaseWake } from "./audio/wakeGate";
 import { initErrorPopup, showErrorPopup } from "./ui/ErrorPopup";
 import { ttsPlayer } from "./tts/TTSPlayer";
+import { ALIYUN_VOICE_MODELS, DEFAULT_ALIYUN_VOICE_MODEL, projectActiveTtsVoice, readTtsVoiceProfile, ttsProvider, ttsVoiceSlot, voiceIdMatchesSlot, type VoiceProfile, type VoiceProvider } from "./tts/voiceProfiles";
 import { copyText } from "./ui/clipboard";
 import { setVisibleRect, clampIntoRect, fitSizeInRect } from "./ui/visible";
 import { infoPanelPlacement } from "./ui/infoPanelPlacement";
 import { clamp } from "./utils/math";
+import { loadBond, noteShared, saveBond } from "./assistant/bond";
 import { loadSettings, saveSettings as saveSettingsRaw, composePersona, snapshotPersonaPreset, applyPersonaPreset, type Settings, type AssistantProvider } from "./utils/settings";
-import { OUTPUT_LANGUAGE_OPTIONS } from "./utils/outputLanguage";
+import { OUTPUT_LANGUAGE_OPTIONS, ttsLanguageOptions } from "./utils/outputLanguage";
 import { ACTIVITY_LABEL, nextActivity, type ActivityLevel } from "./utils/settings";
 import { astrobotOn } from "./bridges/astrobot";
 import { openAssistant, repositionAssistantBubbles, showWakeBubble } from "./assistant/AssistantPanel";
@@ -134,7 +57,7 @@ import { registerFeatures } from "./app/registerFeatures";
 import { initFeatures, getMenuItems } from "./app/featureRegistry";
 import { setFeaturePanelModelRectProvider } from "./app/FeaturePanel";
 import { recordInteraction } from "./features/progress/ProgressStore";
-import { absorbDiaryFacts, setLifecycle, triggerProactive, closeAssistant, clearBubbles, clearApiKeyCache, clearImageKeyCache, clearHistory, isAssistantBusy, sayPetLine, setModelRectProvider, fitBubbleHeights, rearmIdleTimer } from "./assistant/AssistantPanel";
+import { setLifecycle, triggerProactive, closeAssistant, clearBubbles, clearApiKeyCache, clearImageKeyCache, clearHistory, isAssistantBusy, sayPetLine, setModelRectProvider, fitBubbleHeights, rearmIdleTimer } from "./assistant/AssistantPanel";
 import { getSpeechRecognizer } from "./asr/SpeechRecognizer";
 import { repositionLyricBubble } from "./music/LyricBubble";
 import {
@@ -237,7 +160,6 @@ const setModelBoundsThrottled = throttle((bounds: {
 document.documentElement.style.overflow = "hidden";
 document.body.style.overflow = "hidden";
 
-const WIN = 700;
 
 
 // ---------- 陪伴时间 ----------
@@ -400,11 +322,105 @@ class PIXIApp {
 const app = new PIXIApp();
 let view!: PetView;
 let settings: Settings = loadSettings();
-let ttsApiKey = "";
-invoke<string>("get_tts_key").then(k => {
-  ttsApiKey = k;
-  ttsPlayer.setConfig(settings.tts.enabled, k, settings.tts.speakerId, settings.assistant.outputLanguage ?? "");
-}).catch(() => {});
+
+/**
+ * 语音 Key 按供应商分槽：火山和百炼是两家账号，各存各的。
+ *
+ * 以前只有一个槽：在面板里切到百炼，那一格立刻显示「已配置」（读到的是火山的 Key），
+ * 填了百炼的又把火山的冲掉 —— 用户原话「换了模型key没填怎么显示已配置，什么模型就只记住对应的的key」。
+ */
+function ttsKeySlot(provider?: string): VoiceProvider {
+  return ttsProvider(provider ?? settings.tts.provider);
+}
+/** 读当前（或指定）供应商那一槽的语音 Key；没有就返回空串 */
+async function loadTtsKey(provider?: string): Promise<string> {
+  return await invoke<string>("get_tts_key", { provider: ttsKeySlot(provider) }).catch(() => "");
+}
+/** 读本地文件为 data URL（音色复刻要 Base64 Data URI 直传，不用先传公网） */
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result ?? ""));
+    fr.onerror = () => reject(new Error("读取音频文件失败"));
+    fr.readAsDataURL(file);
+  });
+}
+
+/** 读音频时长（秒）；读不出来返回 0（交给服务端判，别在这里拦） */
+function audioDuration(file: File): Promise<number> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const a = new Audio();
+    a.preload = "metadata";
+    a.onloadedmetadata = () => {
+      const d = a.duration;
+      URL.revokeObjectURL(url);
+      resolve(Number.isFinite(d) ? d : 0);
+    };
+    a.onerror = () => { URL.revokeObjectURL(url); resolve(0); };
+    a.src = url;
+  });
+}
+
+/**
+ * 上传一段音频 → 百炼复刻音色 → 把 voice_id 写进设置。
+ *
+ * 分两步（建 + 轮询部署状态）：Rust 侧没有 tokio，没法在命令里 sleep 轮询，
+ * 所以轮询放前端。问不到 OK 也照样把 id 写进去 —— 音色已经在账号里了，
+ * 通常只是还在部署，几十秒后就能用。
+ */
+async function cloneVoiceFromDataUrl(dataUrl: string, model: string): Promise<string> {
+  const key = await loadTtsKey("aliyun");
+  if (!key) throw new Error("还没填「语音朗读 Key（百炼）」");
+  const host = settings.tts.aliyunHost ?? "";
+  if (!host.trim()) throw new Error("还没填「接口地址（API Host）」");
+  toast("正在上传音频、创建音色…", "info");
+  const voiceId = await invoke<string>("tts_create_voice", {
+    apiKey: key,
+    endpoint: host,
+    model,
+    audio: dataUrl,
+    prefix: "petra",
+  });
+  for (let i = 0; i < 30; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    const st = await invoke<string>("tts_query_voice", { apiKey: key, endpoint: host, voiceId }).catch(() => "");
+    if (st === "OK") break;
+    if (/FAIL|ERROR/i.test(st)) break;
+  }
+  // 复刻绑定的是发起时的模型；等部署期间可能已切换供应商或模型。
+  settings = loadSettings();
+  (settings.tts.speakerIds ??= {})[ttsVoiceSlot("aliyun", model)] = voiceId;
+  projectActiveTtsVoice(settings);
+  saveSettings(settings);
+  syncTtsPlayer();
+  return voiceId;
+}
+
+/** 上传音频复刻音色（面板和弹窗共用的入口：先校验格式/大小/时长，再交给上面那条） */
+async function cloneVoiceFromFile(file: File, model: string, onStep?: (msg: string) => void): Promise<string> {
+  const name = (file.name || "").toLowerCase();
+  if (!/\.(wav|mp3|m4a)$/.test(name) && !/^audio\//.test(file.type || "")) {
+    throw new Error("只支持 WAV / MP3 / M4A 这三种格式");
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error(`音频 ${(file.size / 1048576).toFixed(1)}MB 超过 10MB，换短一点或压一下`);
+  }
+  const dur = await audioDuration(file);
+  if (dur && (dur < 5 || dur > 60)) {
+    throw new Error(`音频 ${dur.toFixed(1)} 秒：官方要求 5~60 秒（推荐 10~20 秒）`);
+  }
+  onStep?.("读取音频…");
+  const dataUrl = await fileToDataUrl(file);
+  onStep?.("上传并创建音色（约 10~30 秒）…");
+  return await cloneVoiceFromDataUrl(dataUrl, model);
+}
+
+/** 用同一份已投影设置更新朗读，避免新厂商／模型与旧音色混用。Key 由播放器按厂商读取。 */
+function syncTtsPlayer(s = settings, key?: string): void {
+  ttsPlayer.setConfig(s.tts.enabled, key, s.tts.speakerId, s.assistant.outputLanguage, s.tts);
+}
+syncTtsPlayer();
 window.addEventListener(RIICHI_SOUND_SETTINGS_EVENT, () => {
   const saved = loadSettings();
   settings.gameSound = saved.gameSound;
@@ -1174,48 +1190,6 @@ function showHotkeyCapture() {
   hotkeyCaptureEl = el;
 }
 
-/** 把浏览器按键归一成 Tauri 全局快捷键加速器里的键名（字母/数字/功能键/常用命名键） */
-function normalizeShortcutKey(e: KeyboardEvent): string | null {
-  const key = e.key;
-  // 单个字母/数字直接可用（字母统一小写，加速器解析不区分大小写）
-  if (key.length === 1 && /[a-zA-Z0-9]/.test(key)) {
-    return /[a-zA-Z]/.test(key) ? key.toLowerCase() : key;
-  }
-  const named: Record<string, string> = {
-    " ": "Space",
-    Space: "Space",
-    Enter: "Enter",
-    Tab: "Tab",
-    Escape: "Escape",
-    Backspace: "Backspace",
-    Delete: "Delete",
-    Insert: "Insert",
-    Home: "Home",
-    End: "End",
-    PageUp: "PageUp",
-    PageDown: "PageDown",
-    ArrowUp: "ArrowUp",
-    ArrowDown: "ArrowDown",
-    ArrowLeft: "ArrowLeft",
-    ArrowRight: "ArrowRight",
-    CapsLock: "CapsLock",
-  };
-  if (named[key]) return named[key];
-  // 功能键 F1~F24
-  if (/^F\d{1,2}$/.test(e.code)) return e.code;
-  return null;
-}
-
-/** 由一次按键事件拼出 accelerator 字符串，如 "Ctrl+Shift+A" */
-function buildAccelerator(e: KeyboardEvent, key: string): string {
-  const mods: string[] = [];
-  if (e.ctrlKey) mods.push("Ctrl");
-  if (e.altKey) mods.push("Alt");
-  if (e.shiftKey) mods.push("Shift");
-  if (e.metaKey) mods.push("Super");
-  return [...mods, key].join("+");
-}
-
 /** 捕获一个新的呼出快捷键（返回 accelerator；Esc 或异常返回 null） */
 function captureAssistantHotkey(): Promise<string | null> {
   return new Promise((resolve) => {
@@ -1590,7 +1564,7 @@ async function boot() {
     sayPetLine(text, holdMs);
     if (settings.tts.enabled) {
       try {
-        ttsPlayer.setConfig(true, ttsApiKey, settings.tts.speakerId, settings.assistant.outputLanguage ?? "");
+        syncTtsPlayer();
         ttsPlayer.pushDelta(text);
         ttsPlayer.flush();
       } catch (e) {
@@ -1806,8 +1780,22 @@ async function boot() {
     })
     .catch(() => {});
 
+  let lastAudioErrorAt = 0;
   listen<string | object>("audio:error", (e) => {
-    toast(`音频走丢了：${typeof e.payload === "string" ? e.payload : JSON.stringify(e.payload)}`, "warn");
+    const detail = typeof e.payload === "string" ? e.payload : JSON.stringify(e.payload);
+    // 歌/视频播完、切播放设备时 WASAPI 会报 AUDCLNT_E_DEVICE_INVALIDATED(0x88890004)，
+    // 下一轮自动重连就好。这类常态中断不该弹窗——用户没开歌词，放完视频却看到
+    // 「音频走丢了：音频捕获不可用：0x88890004」，只会以为软件坏了。
+    if (/0x88890004|0x8889000a|DEVICE_INVALIDATED|SERVICE_NOT_RUNNING/i.test(detail)) {
+      void invoke("debug_log_warn", { msg: `[audio] 播放中断，自动重连：${detail}` }).catch(() => {});
+      if (settings.audioEnabled) void invoke("set_audio_enabled", { enabled: true });
+      return;
+    }
+    // 真正的故障也别连弹：同一类问题 10 分钟内只提示一次
+    const nowMs = Date.now();
+    if (nowMs - lastAudioErrorAt < 10 * 60 * 1000) return;
+    lastAudioErrorAt = nowMs;
+    toast(`音频走丢了：${detail}`, "warn");
     // 不要因为一次瞬时失败就关掉功能并写进设置；Rust 侧 3 秒后会自动重连，
     // 但 enabled=false 会让它再也推不出 PCM（前端也收不到恢复事件）——
     // 以前一次蓝牙重连/切播放设备就把「跟随音乐」永久关了，还得手动去设置里开。
@@ -2115,10 +2103,6 @@ async function boot() {
       else if (list.length > 1) toast(`📖 补写了 ${list.length} 篇日记~`);
       const warn = takeDiaryStorageWarning();
       if (warn) toast(warn, "warn");
-      // 日记里明确发生的事进记忆库，聊天时才想得起来
-      if (list.length) {
-        try { absorbDiaryFacts(list); } catch (e) { console.warn("[日记] 提炼记忆失败", e); }
-      }
     }).catch(() => {});
     // 跨天自动补写：整天开着应用跨过午夜，日期变化后自动为刚结束的那天写日记
     const pad2 = (n: number) => String(n).padStart(2, "0");
@@ -2133,9 +2117,6 @@ async function boot() {
       lastDay = cur;
       checkAndGenerateDiary().then(list => {
         if (list.length > 0) toast(`📖 昨天的日记写好啦~`);
-        if (list.length) {
-          try { absorbDiaryFacts(list); } catch (e) { console.warn("[日记] 提炼记忆失败", e); }
-        }
       }).catch(() => {});
     }, 60 * 1000);
   }
@@ -2453,16 +2434,22 @@ async function prepareWakeAudio(): Promise<void> {
   const s = loadSettings();
   if (!s.tts?.enabled || !s.tts.speakerId) return;
   const voice = s.tts.speakerId;
-  const apiKey = await invoke<string>("get_tts_key").catch(() => "");
+  const apiKey = await loadTtsKey(s.tts.provider);
   for (const text of WAKE_REPLIES) {
     if (localStorage.getItem(wakeCacheKey(voice, text))) continue;
     try {
-      const base64 = await invoke<string>("tts_synthesize", {
+      // 供应商要一起带上：用的是用户当前选的那家，不然百炼用户这里会静默失败，
+      // 唤醒时只能退回系统音（听感上就是"换了音色"）。
+      const reply = await invoke<string | { audio: string }>("tts_synthesize", {
         apiKey,
         speaker: voice,
         text,
         language: s.assistant.outputLanguage || undefined,
+        provider: s.tts.provider ?? "volc",
+        endpoint: s.tts.aliyunHost ?? "",
+        model: s.tts.aliyunModel ?? "",
       });
+      const base64 = typeof reply === "string" ? reply : (reply?.audio ?? "");
       if (base64) localStorage.setItem(wakeCacheKey(voice, text), base64);
     } catch (e) {
       console.warn("[wake] 预生成唤醒语失败，先用系统音兜底:", e);
@@ -2550,68 +2537,6 @@ async function onWakeWord(): Promise<void> {
   if (!playCachedWakeReply(reply)) speakLocal(reply);
   void openAssistant(getModelRect());
 }
-
-async function currentLogicalPos(win: Awaited<ReturnType<typeof getCurrentWindow>>) {
-  try {
-    const scale = await win.scaleFactor();
-    const p = await win.outerPosition();
-    // outerPosition 返回物理像素 → 转逻辑（引擎内部全逻辑坐标）
-    return { x: p.x / scale, y: p.y / scale };
-  } catch {
-    return { x: 100, y: 100 };
-  }
-}
-
-/** 至少要有这么多逻辑像素同时落在某块屏上，才算"看得见" */
-const MIN_VISIBLE_SPAN = 120;
-
-function monitorLogicalRect(m: { position: { x: number; y: number }; size: { width: number; height: number }; scaleFactor: number }) {
-  const s = m.scaleFactor || 1;
-  return {
-    left: m.position.x / s,
-    top: m.position.y / s,
-    width: m.size.width / s,
-    height: m.size.height / s,
-  };
-}
-
-/**
- * 这个窗口位置还看得见吗？
- *
- * 恢复上次保存的位置时用。显示器被拔掉、分辨率/缩放改了、或者笔记本从扩展屏拔下来，
- * 保存的坐标就可能完全在金外 —— 窗口照常创建、托盘图标也在，但用户什么都看不到。
- * 混合 DPI 下 monitor.position/size 是物理像素，按各自 scaleFactor 换成逻辑再比。
- */
-async function isWindowPosOnScreen(p: { x: number; y: number }): Promise<boolean> {
-  try {
-    const monitors = await availableMonitors();
-    if (!monitors.length) return true; // 拿不到信息时不要误判
-    return monitors.some((m) => {
-      const r = monitorLogicalRect(m);
-      const overlapX = Math.min(p.x + WIN, r.left + r.width) - Math.max(p.x, r.left);
-      const overlapY = Math.min(p.y + WIN, r.top + r.height) - Math.max(p.y, r.top);
-      return overlapX >= MIN_VISIBLE_SPAN && overlapY >= MIN_VISIBLE_SPAN;
-    });
-  } catch {
-    return true;
-  }
-}
-
-/** 主屏工作区正中（拿不到信息时退回屏幕坐标 100,100） */
-async function centerOfPrimaryMonitor(): Promise<{ x: number; y: number }> {
-  try {
-    const m = (await primaryMonitor()) ?? (await availableMonitors())[0];
-    if (!m) return { x: 100, y: 100 };
-    const r = monitorLogicalRect(m);
-    return {
-      x: Math.round(r.left + (r.width - WIN) / 2),
-      y: Math.round(r.top + (r.height - WIN) / 2),
-    };
-  } catch {
-    return { x: 100, y: 100 };
-  }
-}
-
 
 /** 清空元素内容（安全方式） */
 function clearElement(el: HTMLElement) {
@@ -3115,21 +3040,34 @@ function keepDialogFullyVisible(
   dlg.style.top = `${Math.round(pos.top)}px`;
 }
 
-/** 语音设置弹窗 */
-function showTtsDialog(savedKey: string) {
+/**
+ * 语音设置弹窗。
+ *
+ * 两个供应商按"按钮切换、只显示当前这套字段"来组织：火山的 Key+Speaker ID 和百炼的
+ * Key+接口地址+模型+voice_id 完全是两套东西，摊在一个页面里只会让人不知道哪个该填。
+ */
+function showTtsDialog() {
+  const initial = loadSettings();
   document.getElementById("tts-dlg")?.remove();
   const dlg = document.createElement("div");
   dlg.id = "tts-dlg";
   dlg.setAttribute("data-petra-interactive", "true");
   // 用 width 而不是 min-width：min-width 的优先级高于 max-width，
   // keepDialogFullyVisible 给的上限会被它顶掉，弹窗就还是缩不下来
-  dlg.style.cssText = "position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:#2a2a2a;color:#fff;padding:24px;border-radius:12px;z-index:999999;width:320px;box-sizing:border-box;font-size:13px;box-shadow:0 8px 32px rgba(0,0,0,0.6);pointer-events:auto;";
+  dlg.style.cssText = "position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:#2a2a2a;color:#fff;padding:24px;border-radius:12px;z-index:999999;width:340px;box-sizing:border-box;font-size:13px;box-shadow:0 8px 32px rgba(0,0,0,0.6);pointer-events:auto;";
+
+  /** 填进 value="" 里要转义引号，否则音色 ID 里带引号会把 HTML 拆坏 */
+  const esc = (v: string) => String(v ?? "").replace(/"/g, "&quot;");
+  const inputStyle = "width:100%;padding:8px;border-radius:6px;border:1px solid #555;background:#333;color:#fff;box-sizing:border-box;margin-bottom:12px;outline:none;font-size:13px;";
+  const labelStyle = "color:#999;margin-bottom:4px;";
+
   dlg.innerHTML = `
-    <div style="font-weight:bold;font-size:16px;margin-bottom:16px;">语音设置</div>
-    <div style="color:#999;margin-bottom:4px;">API Key</div>
-    <input id="tts-k" type="password" value="${savedKey.replace(/"/g,'&quot;')}" style="width:100%;padding:8px;border-radius:6px;border:1px solid #555;background:#333;color:#fff;box-sizing:border-box;margin-bottom:14px;outline:none;">
-    <div style="color:#999;margin-bottom:4px;">音色 ID</div>
-    <input id="tts-s" type="text" value="${settings.tts.speakerId.replace(/"/g,'&quot;')}" style="width:100%;padding:8px;border-radius:6px;border:1px solid #555;background:#333;color:#fff;box-sizing:border-box;margin-bottom:18px;outline:none;">
+    <div style="font-weight:bold;font-size:16px;margin-bottom:12px;">语音设置</div>
+    <div style="display:flex;gap:8px;margin-bottom:14px;">
+      <button id="tts-p-volc" style="flex:1;padding:8px 0;border-radius:6px;cursor:pointer;border:1px solid #555;color:#fff;">火山引擎</button>
+      <button id="tts-p-aliyun" style="flex:1;padding:8px 0;border-radius:6px;cursor:pointer;border:1px solid #555;color:#fff;">阿里云 CosyVoice</button>
+    </div>
+    <div id="tts-fields"></div>
     <div style="display:flex;gap:10px;justify-content:flex-end;">
       <button id="tts-c" style="padding:8px 20px;border-radius:6px;border:none;background:#555;color:#fff;cursor:pointer;">取消</button>
       <button id="tts-ok" style="padding:8px 20px;border-radius:6px;border:none;background:#5a9;color:#fff;cursor:pointer;">保存</button>
@@ -3137,18 +3075,215 @@ function showTtsDialog(savedKey: string) {
   `;
   document.body.appendChild(dlg);
   keepDialogFullyVisible(dlg);
+
+  let provider = ttsProvider(initial.tts.provider);
+  let draftModel = initial.tts.aliyunModel || DEFAULT_ALIYUN_VOICE_MODEL;
+  let draftHost = initial.tts.aliyunHost ?? "";
+  const drafts = new Map<string, Partial<VoiceProfile>>();
+  const activeSlot = () => ttsVoiceSlot(provider, draftModel);
+  let { speakerId: draftSpeaker, language: draftLang } = readTtsVoiceProfile(initial.tts, provider, draftModel);
+  // Key 单独按厂商保存。编辑中切 tab 时不要把草稿写回到另一家的 Key 槽。
+  const draftKeys: Partial<Record<VoiceProvider, string>> = {};
+  const dirtyKeys = new Set<VoiceProvider>();
+  const pendingKeys = new Set<VoiceProvider>();
+
+  const fields = dlg.querySelector("#tts-fields") as HTMLElement;
+  const tabVolc = dlg.querySelector("#tts-p-volc") as HTMLButtonElement;
+  const tabAli = dlg.querySelector("#tts-p-aliyun") as HTMLButtonElement;
+
+  const paintTabs = () => {
+    const on = "#5a9";
+    const off = "#333";
+    tabVolc.style.background = provider === "volc" ? on : off;
+    tabVolc.style.borderColor = provider === "volc" ? on : "#555";
+    tabAli.style.background = provider === "aliyun" ? on : off;
+    tabAli.style.borderColor = provider === "aliyun" ? on : "#555";
+  };
+
+  /**
+   * 语言下拉（含方言）。
+   *
+   * 列表按「当前供应商 + 当前模型」现算：模型念不出的语言不该出现在选项里。
+   * 换了模型以后旧值可能已经不合法，这里当场降级成「自动」，别让它带着
+   * 一个念不出来的代码去请求（轻则怪口音，重则整句不出声）。
+   */
+  const langSelectHtml = () => {
+    const opts = ttsLanguageOptions(provider, draftModel);
+    if (!opts.some(([code]) => code === draftLang)) draftLang = "";
+    return `
+      <div style="${labelStyle}">回复与朗读语言</div>
+      <select id="tts-lang" style="${inputStyle}">
+        ${opts.map(([code, label]) => `<option value="${code}"${draftLang === code ? " selected" : ""}>${label}</option>`).join("")}
+      </select>
+      <div style="color:#888;font-size:11.5px;line-height:1.55;margin-bottom:10px;">
+        选什么，她就用什么说话——文字和朗读一起。选方言，回复会带这个方言的口吻，朗读也走这个口音。只列当前模型能念的。
+      </div>
+    `;
+  };
+
+  const bindKey = () => {
+    const target = provider;
+    const input = fields.querySelector("#tts-k") as HTMLInputElement;
+    input.value = draftKeys[target] ?? "";
+    input.oninput = () => {
+      draftKeys[target] = input.value.trim();
+      dirtyKeys.add(target);
+    };
+    if (draftKeys[target] !== undefined || pendingKeys.has(target)) return;
+    pendingKeys.add(target);
+    void loadTtsKey(target).then((key) => {
+      pendingKeys.delete(target);
+      if (dirtyKeys.has(target)) return;
+      draftKeys[target] = key;
+      if (dlg.isConnected && provider === target) {
+        const live = fields.querySelector("#tts-k") as HTMLInputElement | null;
+        if (live) live.value = key;
+      }
+    });
+  };
+
+  const renderFields = () => {
+    if (provider === "volc") {
+      fields.innerHTML = `
+        <div style="${labelStyle}">API Key（火山引擎）</div>
+        <input id="tts-k" type="password"  style="${inputStyle}">
+        <div style="${labelStyle}">音色 ID（Speaker ID）</div>
+        <input id="tts-s" type="text" value="${esc(draftSpeaker)}" style="${inputStyle}">
+        ${langSelectHtml()}
+        <div style="color:#888;font-size:11.5px;line-height:1.55;">音色要在火山控制台「声音复刻」里建好再粘过来；留空不会出声。</div>
+      `;
+      bindKey();
+      return;
+    }
+    const opt = (v: string, label: string) =>
+      `<option value="${v}"${draftModel === v ? " selected" : ""}>${label}</option>`;
+    fields.innerHTML = `
+      <div style="${labelStyle}">API Key（阿里云百炼）</div>
+      <input id="tts-k" type="password" placeholder="sk-..."  style="${inputStyle}">
+      <div style="${labelStyle}">接口地址（百炼控制台的 API Host）</div>
+      <input id="tts-host" type="text" placeholder="https://xxx.cn-beijing.maas.aliyuncs.com" value="${esc(draftHost)}" style="${inputStyle}">
+      <div style="${labelStyle}">模型</div>
+      <select id="tts-model" style="${inputStyle}">
+        ${ALIYUN_VOICE_MODELS.map(([model, label]) => opt(model, label)).join("")}
+      </select>
+      <div style="${labelStyle}">音色 ID（voice_id）</div>
+      <input id="tts-s" type="text" placeholder="${esc(draftModel)}-…" value="${esc(draftSpeaker)}" style="${inputStyle}">
+      <input id="tts-file" type="file" accept="audio/*,.wav,.mp3,.m4a" style="display:none">
+      <button id="tts-clone" style="width:100%;padding:8px;border-radius:6px;border:1px dashed #5a9;background:transparent;color:#8fd;cursor:pointer;margin-bottom:12px;">没有音色？上传一段音频，自动复刻一个</button>
+      ${langSelectHtml()}
+      <div style="color:#888;font-size:11.5px;line-height:1.55;">
+        接口地址填百炼控制台右上角「业务空间」弹窗里的 API Host（域名里带业务空间 ID）；从 API-KEY 页复制那串 …/compatible-mode/v1 的 Base URL 也行，会自动截到域名。Key 在同一个页面创建。v3.5 没有系统音色，要先去「音色复刻」建一个
+        （传一段 10~20 秒录音，创建免费）；它只认创建时绑定的模型，换模型要重做一个。
+      </div>
+    `;
+    bindKey();
+    // 上传音频 → 复刻音色：只回填发起时的槽。
+    const cloneBtn = fields.querySelector("#tts-clone") as HTMLButtonElement | null;
+    const cloneFile = fields.querySelector("#tts-file") as HTMLInputElement | null;
+    if (cloneBtn && cloneFile) {
+      cloneBtn.onclick = () => cloneFile.click();
+      cloneFile.onchange = async () => {
+        const f = cloneFile.files?.[0];
+        if (!f) return;
+        const label = cloneBtn.textContent;
+        cloneBtn.disabled = true;
+        try {
+          const model = draftModel;
+          const slot = ttsVoiceSlot("aliyun", model);
+          const id = await cloneVoiceFromFile(f, model, (msg) => { cloneBtn.textContent = msg; });
+          if (!dlg.isConnected) return;
+          drafts.set(slot, { ...drafts.get(slot), speakerId: id });
+          if (activeSlot() === slot) {
+            const input = fields.querySelector("#tts-s") as HTMLInputElement | null;
+            if (input) input.value = id;
+            draftSpeaker = id;
+          }
+          toast(`音色已保存到 ${model}`, "info");
+          cloneFile.value = "";
+          cloneBtn.disabled = false;
+          cloneBtn.textContent = label;
+        } catch (e) {
+          toast(`复刻失败：${e instanceof Error ? e.message : String(e)}`, "warn");
+          cloneBtn.disabled = false;
+          cloneBtn.textContent = label ?? "没有音色？上传一段音频，自动复刻一个";
+        }
+      };
+    }
+    const modelSel = fields.querySelector("#tts-model") as HTMLSelectElement;
+    modelSel.onchange = () => pickVoice(provider, modelSel.value);
+  };
+
+  /** 下拉框已经变了，但输入仍属于旧槽；用当前草稿的 provider/model 收取，不从 DOM 重读模型。 */
+  const absorb = () => {
+    const idInput = dlg.querySelector("#tts-s") as HTMLInputElement;
+    const langInput = dlg.querySelector("#tts-lang") as HTMLSelectElement;
+    const host = dlg.querySelector("#tts-host") as HTMLInputElement | null;
+    const slot = activeSlot();
+    const edit = { ...drafts.get(slot) };
+    if (idInput.value.trim() !== draftSpeaker) edit.speakerId = idInput.value.trim();
+    if (langInput.value !== draftLang) edit.language = langInput.value;
+    if (Object.keys(edit).length) drafts.set(slot, edit);
+    if (host) draftHost = host.value.trim();
+  };
+
+  const pickVoice = (next: VoiceProvider, model = draftModel) => {
+    absorb();
+    provider = next;
+    draftModel = model;
+    ({ speakerId: draftSpeaker, language: draftLang } = {
+      ...readTtsVoiceProfile(loadSettings().tts, provider, draftModel), ...drafts.get(activeSlot()),
+    });
+    paintTabs();
+    renderFields();
+  };
+
+  paintTabs();
+  renderFields();
+  tabVolc.onclick = () => pickVoice("volc");
+  tabAli.onclick = () => pickVoice("aliyun");
+
   const close = () => { dlg.remove(); };
   (dlg.querySelector("#tts-c") as HTMLElement).onclick = close;
-  (dlg.querySelector("#tts-ok") as HTMLElement).onclick = async () => {
-    const k = (dlg.querySelector("#tts-k") as HTMLInputElement).value.trim();
-    const s = (dlg.querySelector("#tts-s") as HTMLInputElement).value.trim();
-    await invoke("set_tts_key", { apiKey: k }).catch(() => {});
-    settings.tts.speakerId = s;
+  const ok = dlg.querySelector("#tts-ok") as HTMLButtonElement;
+  ok.onclick = async () => {
+    absorb();
+    for (const [slot, profile] of drafts) {
+      if (profile.speakerId !== undefined && !voiceIdMatchesSlot(slot, profile.speakerId)) {
+        toast(`音色 ID 不属于 ${slot === "volc" ? "火山引擎" : slot.slice(7)}，请填对应的音色 ID`, "warn");
+        return;
+      }
+    }
+    const selectedProvider = provider;
+    const selectedModel = draftModel;
+    const host = draftHost;
+    const edits = [...drafts];
+    const keyEdits = new Map([...dirtyKeys].map(target => [target, draftKeys[target] ?? ""]));
+    ok.disabled = true;
+    try {
+      for (const [target, apiKey] of keyEdits) {
+        await invoke("set_tts_key", { apiKey, provider: target });
+      }
+    } catch (e) {
+      toast(`语音 Key 未保存：${String(e)}`, "warn");
+      ok.disabled = false;
+      return;
+    }
+    if (!dlg.isConnected) return;
+    settings = loadSettings();
+    settings.tts.provider = selectedProvider;
+    if (selectedProvider === "aliyun") settings.tts.aliyunModel = selectedModel;
+    if (host !== (initial.tts.aliyunHost ?? "")) settings.tts.aliyunHost = host;
+    for (const [slot, profile] of edits) {
+      if (profile.speakerId !== undefined) (settings.tts.speakerIds ??= {})[slot] = profile.speakerId;
+      if (profile.language !== undefined) (settings.tts.languages ??= {})[slot] = profile.language;
+    }
+    projectActiveTtsVoice(settings);
     saveSettings(settings);
-    ttsApiKey = k;
-    ttsPlayer.setConfig(settings.tts.enabled, k, s, settings.assistant.outputLanguage ?? "");
+    syncTtsPlayer(settings, keyEdits.get(selectedProvider));
     close();
-    toast("语音设置已保存");
+    toast(
+      settings.tts.speakerId ? "语音设置已保存，可点「测试语音」试听" : "已切换语音设置，当前尚未填写音色 ID",
+    );
   };
 }
 
@@ -3548,17 +3683,14 @@ function buildMenu(engine: BehaviorEngine, opts?: { ignoreIdle?: boolean }): Men
       onPick: () => {
         settings.tts.enabled = !settings.tts.enabled;
         saveSettings(settings);
-        ttsPlayer.setConfig(settings.tts.enabled, ttsApiKey, settings.tts.speakerId, settings.assistant.outputLanguage ?? "");
+        syncTtsPlayer();
         toast(settings.tts.enabled ? "语音输出已开启" : "语音输出已关闭");
       },
     },
     {
       id: "tts-config",
       label: "语音设置",
-      onPick: async () => {
-        const savedKey = await invoke<string>("get_tts_key").catch(() => "");
-        showTtsDialog(savedKey);
-      },
+      onPick: () => showTtsDialog(),
     },
     {
       id: "wake-test",
@@ -3579,12 +3711,22 @@ function buildMenu(engine: BehaviorEngine, opts?: { ignoreIdle?: boolean }): Men
         // 音色 ID 是必填项：留空时播放器会直接静默返回，用户只会看到"没声音"，
         // 所以在点试听这一步就把原因说清楚，别让他去猜
         if (!(settings.tts.speakerId ?? "").trim()) {
-          toast("还没填「音色 ID」：打开控制面板 → 语音 → 音色 ID，填火山控制台里复刻出来的那个", "warn");
+          toast(
+            settings.tts.provider === "aliyun"
+              ? "还没填「音色 ID」：右键 → 语音设置 → 阿里云 CosyVoice，填百炼控制台「音色复刻」里拿到的 voice_id"
+              : "还没填「音色 ID」：右键 → 语音设置，填火山控制台里复刻出来的那个",
+            "warn",
+          );
+          return;
+        }
+        if (settings.tts.provider === "aliyun" && !(settings.tts.aliyunHost ?? "").trim()) {
+          toast("还没填「接口地址」：右键 → 语音设置 → 阿里云 CosyVoice，粘贴百炼控制台里的 API Host", "warn");
           return;
         }
         const lang = settings.assistant.outputLanguage ?? "";
-        ttsPlayer.setConfig(true, ttsApiKey, settings.tts.speakerId, lang);
+        syncTtsPlayer();
         const testText: Record<string, string> = {
+          "zh-yue": "唔該你幫我睇一睇，頭先嗰段話我想由頭到尾連住講晒，唔使趕住開聲，等我講完一句，你先聽得清楚我想講啲乜。",
           en: "Hello, voice test successful.",
           ja: "こんにちは、音声テスト成功しました。",
           ko: "안녕하세요, 음성 테스트 성공했습니다.",
@@ -3896,7 +4038,7 @@ function readGenImages(): { path: string; prompt: string; model: string; ts: num
 }
 /** 模型列表的一句话说明（站点返回多少、过滤掉多少），面板上显示，解释"为什么只有这么几个" */
 let panelModelNote = "";
-let panelKeys = { assistant: false, tts: false, asr: false, image: false };
+let panelKeys = { assistant: false, "tts-volc": false, "tts-aliyun": false, asr: false, image: false };
 /** 面板上直接显示出来的 Key 明文（用户明确要求「不怕泄露，贴在控制台上」） */
 /**
  * 面板上「可以直接看到明文」的 Key —— **只有 ASR**（用户自己贴过、且要求贴出来）。
@@ -3918,13 +4060,14 @@ async function refreshPanelKeys(): Promise<void> {
   const imgScope = isImageConfigured(settings.assistant.image)
     ? currentImageKeyScope(settings.assistant.image)
     : "";
-  const [a, t, r, i] = await Promise.all([
+  const [a, volc, aliyun, r, i] = await Promise.all([
     getApiKey(),
-    invoke<string>("get_tts_key").catch(() => ""),
+    loadTtsKey("volc"),
+    loadTtsKey("aliyun"),
     invoke<boolean>("asr_key_ready").catch(() => false),
     imgScope ? getApiKey(imgScope).catch(() => "") : Promise.resolve(""),
   ]);
-  panelKeys = { assistant: !!a, tts: !!t, asr: !!r, image: !!i };
+  panelKeys = { assistant: !!a, "tts-volc": !!volc, "tts-aliyun": !!aliyun, asr: !!r, image: !!i };
   // 只拿掩码：Key 明文不再进前端内存（以前面板能明文显示，内置 Key 被复制外传过）
   const asrInfo = await invoke<{ masked: string; builtin: boolean; ready: boolean }>("asr_key_info").catch(() => null);
   panelKeyValues = { asr: asrInfo?.masked ?? "", asrBuiltin: !!asrInfo?.builtin };
@@ -4042,6 +4185,17 @@ function buildPanelMeta() {
     // 内置人设清单（只给面板渲染卡片用；正文留在 WebView 侧，点"套用"才写进设置）
     personas: BUILTIN_PERSONAS.map((p) => ({ id: p.id, name: p.name, tagline: p.tagline })),
     languages: OUTPUT_LANGUAGE_OPTIONS,
+    // 语音语言按「供应商 + 模型」分别给面板：火山一套，百炼每个模型一套
+    // （面板里换模型会就地重画，列表跟着变，不会让人选到念不出来的语言）
+    voiceModels: ALIYUN_VOICE_MODELS,
+    voiceLanguages: {
+      volc: ttsLanguageOptions("volc", ""),
+      "cosyvoice-v3.5-flash": ttsLanguageOptions("aliyun", "cosyvoice-v3.5-flash"),
+      "cosyvoice-v3.5-plus": ttsLanguageOptions("aliyun", "cosyvoice-v3.5-plus"),
+      "cosyvoice-v3-flash": ttsLanguageOptions("aliyun", "cosyvoice-v3-flash"),
+      "cosyvoice-v3-plus": ttsLanguageOptions("aliyun", "cosyvoice-v3-plus"),
+      "cosyvoice-v2": ttsLanguageOptions("aliyun", "cosyvoice-v2"),
+    },
     actions: flattenMenuActions(),
     ui: {
       modelBounds: debugModelBoundsVisible,
@@ -4166,6 +4320,8 @@ async function applyPanelPatch(patch: Record<string, unknown>): Promise<void> {
   const prevImageProvider = settings.assistant.image?.provider ?? "";
   const { boundsPadding, ...otherPatch } = patch;
   deepAssign(settings as unknown as Record<string, unknown>, otherPatch);
+  // 面板只写已明确归属的分槽数据，不接收共享音色/语言字段作为编辑结果。
+  if (changed.has("tts")) projectActiveTtsVoice(settings);
   if (boundsPadding && typeof boundsPadding === "object") {
     setCurrentBoundsPadding({ ...currentBoundsPadding(), ...boundsPadding });
   }
@@ -4174,14 +4330,14 @@ async function applyPanelPatch(patch: Record<string, unknown>): Promise<void> {
   }
   const assistantPatch = patch.assistant as Record<string, unknown> | undefined;
   if (assistantPatch) {
+    if (settings.assistant.provider === "custom") {
+      settings.assistant.customBaseUrl = normalizeOpenAIBase(settings.assistant.customBaseUrl);
+    }
     if (settings.assistant.provider !== previousAssistant.provider ||
         settings.assistant.customBaseUrl !== previousAssistant.customBaseUrl) {
       settings.assistant.activePresetId = "";
       panelAssistantModels = [];
       if (!("model" in assistantPatch)) settings.assistant.model = "";
-    }
-    if (settings.assistant.provider === "custom") {
-      settings.assistant.customBaseUrl = normalizeOpenAIBase(settings.assistant.customBaseUrl);
     }
     const active = settings.assistant.presets.find(p => p.id === settings.assistant.activePresetId);
     if (active) active.model = settings.assistant.model;
@@ -4192,6 +4348,10 @@ async function applyPanelPatch(patch: Record<string, unknown>): Promise<void> {
   // 留一条日志：面板改了什么一眼能在 lasted.log 里查到（用户报「面板改了没反应」时靠它定位）
   void invoke("debug_mark", { msg: `[panel] 应用补丁：${[...changed].join(", ")}` }).catch(() => {});
   saveSettingsRaw(settings); // 只落盘；末尾统一回推一次，别在这里触发防抖循环
+  // 换语言只动 assistant，但朗读也要跟着改口音/语言；两组任一变化都重推一次。
+  if (changed.has("tts") || (patch.assistant as Record<string, unknown> | undefined)?.outputLanguage !== undefined) {
+    syncTtsPlayer();
+  }
   // 面板改了「输入框空闲收起」→ 落盘之后按新值重新计时（必须在 save 之后，否则读到旧值）
   if (assistantPatch && "inputIdleHideSec" in assistantPatch) rearmIdleTimer();
   // record=true：控制面板拖大小也要按模型记下来，否则切走再切回就被重置成 100%
@@ -4229,9 +4389,6 @@ async function applyPanelPatch(patch: Record<string, unknown>): Promise<void> {
     void invoke("set_mic_permission", { allow })
       .then((msg) => toast(`麦克风${allow ? "已开启" : "已关闭"}（${msg}）`))
       .catch(() => {});
-  }
-  if (changed.has("tts")) {
-    ttsPlayer.setConfig(settings.tts.enabled, ttsApiKey, settings.tts.speakerId, settings.assistant.outputLanguage ?? "");
   }
   if (changed.has("assistant")) clearApiKeyCache();
   // 生图接入：换供应商就等于换了一个账号/端点 —— 模型名和已拉的清单都不能沿用，
@@ -4374,9 +4531,13 @@ async function handlePanelKeyAction(kind: string, payload: unknown): Promise<voi
       clearApiKeyCache();
       toast(value ? "小助手 API Key 已保存" : "已清空小助手 API Key");
     } else if (kind === "tts") {
-      await invoke("set_tts_key", { apiKey: value });
-      ttsApiKey = value;
-      ttsPlayer.setConfig(settings.tts.enabled, value, settings.tts.speakerId, settings.assistant.outputLanguage ?? "");
+      // 存进"当前供应商"那一槽：切到百炼填的 Key 只属于百炼，不会覆盖火山的
+      const target = (payload as { provider?: unknown })?.provider;
+      const provider = target === "volc" || target === "aliyun" ? target : ttsKeySlot();
+      await invoke("set_tts_key", { apiKey: value, provider });
+      settings = loadSettings();
+      if (ttsKeySlot() === provider) syncTtsPlayer(settings, value);
+      await refreshPanelKeys().catch(() => {});
       toast(value ? "语音朗读 Key 已保存" : "已清空朗读 Key");
     } else if (kind === "asr") {
       await invoke("set_asr_key", { apiKey: value });
@@ -4567,6 +4728,15 @@ async function handlePanelDataAction(kind: string, payload: unknown): Promise<vo
   const p = (payload ?? {}) as Record<string, unknown>;
   try {
     switch (kind) {
+      case "tts-clone-voice": {
+        // 面板里选了音频 → 复刻 → 写进 tts.speakerId（面板刷新后就能看到新 ID）
+        const audio = String(p.audio ?? "");
+        const model = String(p.model ?? "").trim() || (settings.tts.aliyunModel || "cosyvoice-v3.5-flash");
+        if (!audio) { toast("没收到音频数据，重新选一次文件", "warn"); return; }
+        const id = await cloneVoiceFromDataUrl(audio, model);
+        toast(`音色已创建：${id.slice(0, 24)}… 可以直接试听了`, "info");
+        return;
+      }
       case "bounds-reset":
         // 只清当前模型这一份记录，别的模型不受影响（边界就是按模型存的）
         setCurrentBoundsPadding({ left: 0, right: 0, top: 0, bottom: 0 });
@@ -4606,10 +4776,17 @@ async function handlePanelDataAction(kind: string, payload: unknown): Promise<vo
         const speaker = String(settings.tts.speakerId ?? "").trim();
         if (!speaker) { report("error", "请先填写音色 ID"); return; }
         report("playing", "正在合成并播放试听…");
-        const key = await invoke<string>("get_tts_key").catch(() => "");
+        const voiceSettings = settings;
+        const provider = ttsKeySlot(voiceSettings.tts.provider);
+        const key = await loadTtsKey(provider);
         if (panelTtsProbe?.id !== id) return;
+        const latest = loadSettings();
+        if (!latest.tts.enabled || ttsVoiceSlot(latest.tts.provider, latest.tts.aliyunModel) !== ttsVoiceSlot(provider, voiceSettings.tts.aliyunModel) || latest.tts.speakerId !== speaker) {
+          report("error", "语音设置已切换，请重新试听");
+          return;
+        }
         if (!key) { report("error", "未找到语音朗读 Key，请先填写"); return; }
-        ttsPlayer.setConfig(true, key, speaker, settings.assistant.outputLanguage ?? "");
+        syncTtsPlayer(latest, key);
         ttsPlayer.setMoodTone({ rate: 0, tilt: 0, volume: 1 });
         ttsPlayer.speakTest(text, { prosody: p.prosody !== false, finish: error => {
           if (panelTtsProbe?.id === id) report(error ? "error" : "done", error ?? "试听播放结束");
@@ -5489,6 +5666,9 @@ function startMusicJournaling(): void {
     if (key === lastKey) return;
     lastKey = key;
     trackMusic(p.title, p.artist ?? "");
+    // 一起听过的歌也是"共同经历"：歌名很长就截一下，账本里只留一句人话
+    const bond = noteShared(loadBond(), `听过《${p.title.trim().slice(0, 18)}》`);
+    saveBond(bond);
   });
 }
 
@@ -6331,9 +6511,6 @@ async function toggleAssistantSettings() {
       }
     });
 
-    // 「测试连接」：只验证 端点 + Key + 网络 是否通，不填充模型列表。
-    // 之所以单独做一个：用户切供应商后最常见的困惑就是"到底通没通"——
-    // 自动获取模型失败时看不出是 Key 错、端点错还是网络错。
     const testBtn = document.createElement("button");
     testBtn.className = "as-btn";
     testBtn.textContent = "测试连接";
@@ -6341,47 +6518,17 @@ async function toggleAssistantSettings() {
       testBtn.disabled = true;
       testBtn.textContent = "测试中…";
       try {
-        const isCustom = (provider.value as string) === "custom";
-        const base = isCustom ? normalizeOpenAIBase(baseUrl.value) : baseUrl.value.trim();
-        let listError = "";
-        try {
-          const models = await listModels(
-            provider.value as AssistantProvider,
-            key.value.trim(),
-            base,
-          );
-          if (models.length) {
-            toast(
-              `连接成功：${PROVIDERS[provider.value as keyof typeof PROVIDERS].label} 可用模型 ${models.length} 个`,
-              "info",
-            );
-            return;
-          }
-          listError = "端点没有返回模型列表";
-        } catch (e: unknown) {
-          listError = e instanceof Error ? e.message : String(e);
-        }
-        // 很多中转站不实现 /models，但 /chat/completions 正常。列表失败时再用
-        // 一次最小的真实对话请求验证，避免把"能用的端点"误判成"连接失败"。
-        try {
-          const probed = await probeChatConnection(
-            provider.value as AssistantProvider,
-            key.value.trim(),
-            model.value.trim(),
-            isCustom ? base : baseUrl.value.trim(),
-          );
-          toast(`连接成功：端点可对话（模型：${probed.model}）${listError ? "；但未返回模型列表" : ""}`, "info");
-        } catch (chatErr: unknown) {
-          const detail = chatErr instanceof Error ? chatErr.message : String(chatErr);
-          toast(`连接失败：${detail}${listError ? `（模型列表：${listError}）` : ""}`, "warn");
-        }
+        const probed = await probeChatConnection(
+          provider.value as AssistantProvider, key.value.trim(), model.value.trim(), baseUrl.value.trim(),
+        );
+        toast(`连接成功：模型 ${probed.model} 可对话`, "info");
+      } catch (e: unknown) {
+        toast(`连接失败：${e instanceof Error ? e.message : String(e)}`, "warn");
       } finally {
         testBtn.disabled = false;
         testBtn.textContent = "测试连接";
       }
     });
-    // 两个按钮同属"验证接入配置"：自动获取模型会填充上面的模型列表，
-    // 测试连接只验证端点 + Key + 网络。并成一行靠右，省一行高度。
     const apiBtnRow = document.createElement("div");
     apiBtnRow.className = "as-set-btns";
     apiBtnRow.append(fetchBtn, testBtn);
@@ -6546,36 +6693,12 @@ async function toggleAssistantSettings() {
     persona.value = settings.assistant.persona;
     mkRow("人格设定", persona);
 
-    // 输出语言
-    const langSelect = document.createElement("select");
-    langSelect.className = "as-input as-select";
-    const langs: [string, string][] = [
-      ["", "自动（跟随用户）"],
-      ["zh-cn", "中文"],
-      ["en", "英语"],
-      ["ja", "日语"],
-      ["ko", "韩语"],
-      ["fr", "法语"],
-      ["de", "德语"],
-      ["es-es", "西班牙语"],
-      ["ru", "俄语"],
-      ["th", "泰语"],
-      ["vi", "越南语"],
-      ["it", "意大利语"],
-      ["pt", "葡萄牙语"],
-      ["ar", "阿拉伯语"],
-    ];
-    langs.forEach(([code, label]) => {
-      const opt = document.createElement("option");
-      opt.value = code;
-      opt.textContent = label;
-      langSelect.appendChild(opt);
-    });
-    langSelect.value = settings.assistant.outputLanguage ?? "";
-    mkRow("人物语言", langSelect);
+    // 回复语言已经搬到「语音设置」里：一个模型能念哪些语言，只有那边知道
+    // （同一个下拉既是回复语言也是朗读语言）。这里只留一句指路，别让两个入口
+    // 各存一份、互相覆盖。
     const langHint = document.createElement("div");
     langHint.className = "as-privacy";
-    langHint.textContent = "AI 用该语言回复，气泡下显示中文翻译，翻译不朗读";
+    langHint.textContent = "回复语言在「语音设置」里选：跟朗读用同一个模型，选方言连口吻一起变";
     host.appendChild(langHint);
 
     // 对用户的称呼
@@ -6785,7 +6908,6 @@ async function toggleAssistantSettings() {
       }
       settings.assistant.persona = persona.value.trim();
       settings.assistant.nickname = nickname.value.trim();
-      settings.assistant.outputLanguage = langSelect.value;
       settings.fileDenyPaths = denyPaths.value
         .split(/\r?\n/)
         .map((l) => l.trim())
@@ -6830,7 +6952,7 @@ async function toggleAssistantSettings() {
       } catch (e) {
         toast(`API Key 保存失败：${e}`, "warn");
       }
-      ttsPlayer.setConfig(settings.tts.enabled, ttsApiKey, settings.tts.speakerId, settings.assistant.outputLanguage ?? "");
+      syncTtsPlayer();
       // 关面板前把 Key 恢复隐藏：不留明文在 DOM 里
       maskAssistantKey();
       host.classList.add("hidden");

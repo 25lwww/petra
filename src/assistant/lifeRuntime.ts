@@ -17,10 +17,12 @@ import { keepTurnLocal, type TurnContext, type TurnIntent } from "./conversation
 import { addLoop, loopLine, markAnswered, type PendingLoop } from "./openLoopReview";
 import { evaluateGate, type GateResult } from "./proactiveGate";
 import {
-  addEvent, currentMood, isUpset, looksLikeApology, moodLine, pruneEvents, soften, insultStrength,
+  addEvent, angerHalfLife, currentMood, isUpset, looksLikeApology, moodLine, pruneEvents, soften, insultStrength,
   type AffectEvent, type AffectKind,
 } from "./affect";
+import { countsAsQuarrel, countsAsWarm, isNegativeFeel, type FeelKind } from "./feelMark";
 import { applyAffect, decay, defaultFavor, favorLine, toneLine, type Favor } from "./favor";
+import { bondLine, loadBond, noteChat, noteQuarrel, noteReconcile, noteWarm, saveBond } from "./bond";
 import { detectTraits, type RoutineTrait } from "./personaRoutine";
 import { addressLine, addressTier, deriveAddressForms, type AddressForms } from "./address";
 import { depthFor, depthLine, sharpnessLine } from "./depth";
@@ -157,6 +159,8 @@ export function noteUserMessage(text: string, now = Date.now(), turn?: TurnConte
     d.habits = learnHabits(d.recentUser, d.habits);
   }
   d.loops = markAnswered(d.loops, now);
+  // 关系账本：今天聊过（后面拌嘴/和好都写到同一份上）
+  let bond = noteChat(loadBond(now), now);
   // 道歉/哄人：负面情绪的半衰期打折（心软），好感小涨
   if (turn?.repairReason) {
     // 只撤回被明确澄清的最近误会；不清掉其它负面情绪，也不凭空加好感。
@@ -164,22 +168,25 @@ export function noteUserMessage(text: string, now = Date.now(), turn?: TurnConte
   } else if (looksLikeApology(t)) {
     d.affect = soften(d.affect, 0.5);
     d.favor = applyAffect(d.favor, 0.3, now);
+    bond = noteReconcile(bond);
   }
   // 可能伤人的话：先按启发式记一条，强度低的会在下一轮被自己冲淡；
-  // **半衰期由人设定**（懒散/爱吃的人设心软得快，其它人设记久一点）
+  // **半衰期由人设决定**（懒散/爱吃的人设心软得快，其它人设记久一点）
   const hurt = insultStrength(t);
   if (hurt > 0 && turn?.intent !== "repair") {
-    const soft = d.traits.includes("lazy") || d.traits.includes("food");
+    bond = noteQuarrel(bond, t.slice(0, 24), now);
+    // 多久消气由人设决定（angryHalfLife），不再写死"软 70 分钟 / 硬 150 分钟"。
     d.affect = addEvent(d.affect, {
       id: `${now}:${t.slice(0, 10)}`,
       kind: hurt >= 0.6 ? "hurt" : "annoyed",
       reason: t.slice(0, 40),
       intensity: -hurt,
       startedAt: now,
-      halfLifeMin: hurt >= 0.6 ? (soft ? 70 : 150) : 40,
+      halfLifeMin: angerHalfLife(d.traits, hurt, hurt >= 0.6 ? 110 : 60),
     }, now);
     d.favor = applyAffect(d.favor, -hurt * 0.5, now);
   }
+  saveBond(bond);
   save();
 }
 
@@ -226,6 +233,56 @@ export function maybeRefuse(text: string, now = Date.now()): string | null {
   d.refusals.keys = [...d.refusals.keys, key].slice(-10);
   save();
   return refusalLine(d.style, decision.reason ?? "还在气头上");
+}
+
+/** 情绪的中文提示，写进事件原因里（回答"你为什么生气"时用） */
+const KIND_HINT: Record<string, string> = {
+  angry: "你气的是：", hurt: "你被伤到的是：", sad: "你难过的是：", lonely: "你觉得被冷落的是：",
+  jealous: "你吃醋的是：", guilty: "你内疚的是：", worried: "你担心的是：", tired: "你累的是：",
+  bored: "你觉得无聊的是：",
+};
+
+/**
+ * 应用 AI 自己判断出的情绪标记（feelMark）。
+ *
+ * 为什么以它为主、关键词表为辅：用户原话「应该让AI自己判断这一句话是否需要什么情绪」——
+ * "不要你了"只是例子，真正要区分的是"开玩笑"和"真在伤人"，那是语感，只有模型读得出来。
+ */
+export function applyFeel(
+  feel: { kind: FeelKind; intensity: number; halfLifeMin?: number },
+  userText: string,
+  now = Date.now(),
+): void {
+  const d = load(now);
+  const t = (userText || "").trim();
+  let bond = loadBond(now);
+  if (isNegativeFeel(feel.kind)) {
+    const intensity = Math.max(0.15, Math.min(1, feel.intensity));
+    d.affect = addEvent(d.affect, {
+      id: `${now}:${t.slice(0, 10)}`,
+      kind: feel.kind === "hurt" ? "hurt" : "annoyed",
+      reason: `${KIND_HINT[feel.kind] ?? ""}${t.slice(0, 40)}`.slice(0, 60),
+      intensity: -intensity,
+      startedAt: now,
+      halfLifeMin: Math.max(20, Math.min(1440, Math.round(feel.halfLifeMin ?? angerHalfLife(d.traits, intensity)))),
+    }, now);
+    d.favor = applyAffect(d.favor, -intensity * 0.4, now);
+    if (countsAsQuarrel(feel.kind)) bond = noteQuarrel(bond, t.slice(0, 24), now);
+  } else {
+    const intensity = Math.max(0.15, Math.min(1, feel.intensity));
+    d.affect = addEvent(d.affect, {
+      id: `${now}:${t.slice(0, 10)}`,
+      kind: feel.kind === "warm" || feel.kind === "love" ? "warm" : feel.kind === "proud" ? "proud" : "happy",
+      reason: `${KIND_HINT[feel.kind] ?? ""}${t.slice(0, 40)}`.slice(0, 60),
+      intensity,
+      startedAt: now,
+      halfLifeMin: 60,
+    }, now);
+    d.favor = applyAffect(d.favor, intensity * 0.4, now);
+    if (countsAsWarm(feel.kind)) bond = noteWarm(bond);
+  }
+  saveBond(bond);
+  save();
 }
 
 /** 记一条模型判断出来的情绪（半衰期由模型给，界面不暴露） */
@@ -315,6 +372,8 @@ export function promptBlock(now = Date.now(), userText = "", intent?: TurnIntent
   if (tone) parts.push(`【语气】${tone}`);
   const fav = favorLine(d.favor);
   if (fav) parts.push(`【关系】${fav}`);
+  // 具体发生过的事（认识多久、拌过几次嘴、和好过几回）——"聊出感情"就是这些细节堆出来的
+  parts.push(bondLine(loadBond(now), now, d.favor.score));
   // 手动聊天的任务深度不被心情截断；问候保留原来的深浅策略。
   parts.push(`【说话的深浅】${depthLine(depthFor({ text: userText, mood: intent ? 0 : moodValue }))}`);
   const sharp = intent === "close" || intent === "repair" ? "" : sharpnessLine(moodValue);
@@ -382,6 +441,18 @@ export const lifeRuntime = {
   setRefusalCap,
   voiceTone,
   recordAffect,
+  applyFeel,
+  /**
+   * 当前主导情绪过去了多久（1 = 半衰期满）。
+   *
+   * 表达用哪一段语气靠它推：刚起 / 还在 / 快消 / 快好了 / 余波。
+   */
+  affectAgeRatio: (now = Date.now()) => {
+    const { dominant } = currentMood(load(now).affect, now);
+    if (!dominant) return 0;
+    const half = Math.max(5, Math.min(1440, dominant.halfLifeMin));
+    return Math.max(0, (now - dominant.startedAt) / 60000) / half;
+  },
   /** 当前心情值（-1~1），只给内部过滤用，不进 UI */
   promptMood: (now = Date.now()) => currentMood(load(now).affect, now).value,
   /** 正在气头上：问候要走"短、冲、不主动开新话题"分支 */

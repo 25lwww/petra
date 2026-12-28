@@ -1,7 +1,8 @@
 # 上游同步说明（ks-kbl/petra）
 
 - 上游仓库：`https://github.com/ks-kbl/petra`（原 `Wumiu/Petra` 在 0.3.6 后停更，代码迁到这里）
-- 基线：`v0.4.0`（commit `d5f0e894f7f4a64ef1b41eaa098f64990c5006ab`，2026-11-22）
+- 基线：`v0.4.0` + 其后 master 37 个提交（`251fead39d`，2026-12-22；已合并进 `life-system`）
+- v0.4.0 tag commit：`d5f0e894f7f4a64ef1b41eaa098f64990c5006ab`（2026-11-22）
 - 上一基线：`Wumiu/Petra v0.3.6`（`69b378a07d546300648a90533fe7878d1b94dea5`）
 - 原则：新功能全部放在 `src/features/*`、`src/games/*`；只改少数接缝，保留上游修复。
 
