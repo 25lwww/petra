@@ -1,0 +1,104 @@
+#feature-panel {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  z-index: 195; /* 高于左键信息板(180)与气泡(190)，低于右键菜单(200) */
+  width: 400px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  background: rgba(28, 22, 34, 0.92);
+  color: #f4eaf6;
+  border: 1px solid rgba(255, 214, 240, 0.22);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.38);
+  backdrop-filter: blur(14px);
+  overflow: hidden;
+  font-size: 13px;
+}
+
+#feature-panel.hidden {
+  display: none;
+}
+
+.feature-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid rgba(255, 214, 240, 0.12);
+}
+
+.feature-panel-title {
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: #ffd6f1;
+}
+
+.feature-panel-close {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #f4eaf6;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.feature-panel-close:hover {
+  background: rgba(255, 120, 170, 0.35);
+}
+
+.feature-panel-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 10px 0;
+}
+
+.feature-tab {
+  flex: 1;
+  border: 0;
+  border-radius: 9px 9px 0 0;
+  padding: 7px 8px;
+  background: transparent;
+  color: rgba(244, 234, 246, 0.62);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.feature-tab:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.feature-tab.active {
+  color: #2a1b2a;
+  background: linear-gradient(180deg, #ffd6f1, #f7b8dd);
+  font-weight: 600;
+}
+
+.feature-panel-content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+}
+
+.feature-panel-content::-webkit-scrollbar {
+  width: 6px;
+}
+
+.feature-panel-content::-webkit-scrollbar-thumb {
+  background: rgba(255, 214, 240, 0.28);
+  border-radius: 99px;
+}
+
+.feature-empty {
+  padding: 24px 12px;
+  text-align: center;
+  color: rgba(244, 234, 246, 0.55);
+  line-height: 1.7;
+}

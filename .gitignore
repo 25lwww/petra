@@ -78,3 +78,13 @@ logs/
 parse_check*
 websearch_check*
 .panel-preview.html
+
+# 构建期临时目录（见 src-tauri/.cargo/config.toml）
+src-tauri/build-tmp/
+.build-tmp/
+
+# 本 fork 的构建配置需要入库（覆盖上面的 .cargo/ 忽略）
+!src-tauri/.cargo/
+!src-tauri/.cargo/config.toml
+# Tauri 构建生成物
+src-tauri/gen/

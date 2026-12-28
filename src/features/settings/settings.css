@@ -1,0 +1,140 @@
+.settings-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.st-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.st-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffd6f1;
+}
+
+.st-card {
+  border: 1px solid rgba(255, 214, 240, 0.14);
+  border-radius: 11px;
+  padding: 10px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.st-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(244, 234, 246, 0.78);
+  margin-bottom: 7px;
+}
+
+.st-style-row {
+  display: flex;
+  gap: 6px;
+}
+
+.st-style {
+  flex: 1;
+  border: 1px solid rgba(255, 214, 240, 0.16);
+  border-radius: 8px;
+  padding: 7px 6px;
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(244, 234, 246, 0.7);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.st-style.active {
+  background: linear-gradient(180deg, #ffd6f1, #f7b8dd);
+  color: #2a1b2a;
+  border-color: transparent;
+  font-weight: 700;
+}
+
+.st-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.st-field-label {
+  width: 132px;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: rgba(244, 234, 246, 0.62);
+}
+
+.st-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid rgba(255, 214, 240, 0.18);
+  border-radius: 8px;
+  padding: 5px 7px;
+  background: rgba(0, 0, 0, 0.2);
+  color: #f4eaf6;
+  font-size: 12px;
+  outline: none;
+}
+
+.st-input:focus {
+  border-color: rgba(255, 214, 240, 0.5);
+}
+
+.st-inline {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 7px;
+  font-size: 11px;
+  color: rgba(244, 234, 246, 0.68);
+}
+
+.st-check {
+  accent-color: #ff7aa8;
+}
+
+.st-hint {
+  margin-top: 6px;
+  font-size: 10px;
+  line-height: 1.5;
+  color: rgba(244, 234, 246, 0.45);
+}
+
+.st-save {
+  border: 0;
+  border-radius: 9px;
+  padding: 9px 12px;
+  background: linear-gradient(180deg, #ffd6f1, #f7b8dd);
+  color: #2a1b2a;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.st-data-btns {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.st-data-btn {
+  flex: 1;
+  border: 1px solid rgba(255, 214, 240, 0.18);
+  border-radius: 8px;
+  padding: 6px 8px;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(244, 234, 246, 0.82);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.st-data-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.st-hidden-file {
+  display: none;
+}

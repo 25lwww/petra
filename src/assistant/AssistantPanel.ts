@@ -109,6 +109,14 @@ import { getLyrics } from "../music/Lyrics";
 import { loadMusicEvidence } from "../music/musicEvidence";
 import { getSpeechRecognizer, type SpeechRecognizer } from "../asr/SpeechRecognizer";
 import { pluginRuntime } from "../plugins/runtime";
+import {
+  getProactiveContext,
+  getRegisteredToolHandlers,
+  getRegisteredTools,
+  type ToolContext,
+} from "../app/featureRegistry";
+import { createTodo } from "../features/todo/TodoStore";
+import { recordInteraction } from "../features/progress/ProgressStore";
 
 /** 输入条空闲多久自动收起（毫秒）。读设置（秒），0 表示不自动收起。
  *  只认"真的在用"：点它、打字、用语音；输入框里有没发出去的文字时不收（见 resetTimer）。 */
@@ -2230,6 +2238,8 @@ function buildChatContext(nickname: string, outputLang: string): string {
     parts.push("对用户的称呼没有指定：直接用「你」，不要自创昵称");
   }
   parts.push(`现在：${day}${hour}点`);
+  const featureCtx = getProactiveContext();
+  if (featureCtx) parts.push(featureCtx);
   return `[环境] ${parts.join("；")}`;
 }
 
@@ -2326,6 +2336,8 @@ async function sendTurn(text: string) {
   markGreetingRepliedByUser();
   pushHistory({ role: "user", content: userContent, ts: Date.now() });
   saveHistory();
+  // 聊天算一次互动：好感 +0.5，每日最多 +2
+  recordInteraction();
   // 记下"确实发出去了"的原文：语音收尾迟到时 onFinal 靠它去重
   lastSentText = text.trim();
   lastSentAt = Date.now();
@@ -2454,7 +2466,7 @@ async function sendTurn(text: string) {
           ...(imagesForTurn.length ? { userImages: imagesForTurn } : {}),
           // 没接入生图（或没填 Key）时干脆不暴露这个工具，模型就不会"先调一下试试"再报错
           disabledTools: imgState.ready ? (editSources.length ? [] : ["edit_image"]) : ["generate_image", "edit_image"],
-          extraTools: pluginRuntime.getOpenAITools(),
+          extraTools: [...pluginRuntime.getOpenAITools(), ...getRegisteredTools()],
           // 画像 + 最近情绪只进本轮附加上下文：模型知道"这是什么样的人、最近过得怎样"，
           // 但不会被告知"有一份档案/记录"。turnNudge 是偶尔"顺口问一句"的旧事。
           profileText: [localTurn ? "" : personaContextBlock(), turnNudge, historyRecall].filter(Boolean).join("\n\n"),
@@ -2682,6 +2694,35 @@ function withHint(text: string, hint: string): string {
   return hint ? `${hint}\n${text}` : text;
 }
 
+/** 功能工具用的确认气泡：只问“允许/拒绝”，不勾选“以后不再确认” */
+async function confirmFeatureAction(text: string): Promise<boolean> {
+  ensureBubbles();
+  return await new Promise<boolean>((resolve) => {
+    const row = document.createElement("div");
+    row.className = "as-bubble as-confirm";
+    const label = document.createElement("span");
+    label.textContent = text;
+    const yes = document.createElement("button");
+    yes.className = "as-btn";
+    yes.textContent = "允许";
+    const no = document.createElement("button");
+    no.className = "as-btn as-btn-no";
+    no.textContent = "拒绝";
+    row.append(label, yes, no);
+    bubbles!.appendChild(row);
+    positionBubbles();
+    const finish = (ok: boolean) => {
+      pendingConfirms.delete(finish);
+      row.remove();
+      positionBubbles();
+      resolve(ok);
+    };
+    pendingConfirms.add(finish);
+    yes.addEventListener("click", () => finish(true));
+    no.addEventListener("click", () => finish(false));
+  });
+}
+
 /** 处理工具调用：先 push assistant tool_calls 消息，再逐个执行并 push tool 消息 */
 async function handleToolCalls(calls: ToolCall[], loading: HTMLElement, budget: ToolLoopBudget, screenshot: { image: string | undefined }, editSources: ImageRef[] = []) {
   // assistant 消息带 tool_calls（content 为 null 规范格式；DeepSeek 要求 tool 消息紧跟它）
@@ -2714,6 +2755,8 @@ async function handleToolCalls(calls: ToolCall[], loading: HTMLElement, budget: 
       pushHistory({ role: "tool", tool_call_id: tcItem.id, content: `失败：${e}` });
     }
   };
+
+  const featureHandlers = getRegisteredToolHandlers();
 
   for (const tc of calls) {
     // 次数预算用尽：不再执行，但**仍然**回一条明确结果 ——
@@ -2750,6 +2793,32 @@ async function handleToolCalls(calls: ToolCall[], loading: HTMLElement, budget: 
         role: "tool",
         tool_call_id: tc.id,
         content: withHint(formatToolError(tc.name, check.message), repeatHint),
+      });
+      continue;
+    }
+    // 功能模块注册的工具：先于内置 if 链分发；这样加工具不用改这一大段 if
+    const featureHandler = featureHandlers[tc.name];
+    if (featureHandler) {
+      let resultText = "";
+      try {
+        const ctx: ToolContext = {
+          addBubble,
+          confirm: confirmFeatureAction,
+          say: sayPetLine,
+          react: (emotion) => reactNow(emotion as EmotionTag),
+        };
+        const raw = await featureHandler(tc.args, ctx);
+        resultText = typeof raw === "string" ? raw : JSON.stringify(raw);
+      } catch (e) {
+        resultText = formatToolError(
+          tc.name,
+          e instanceof Error ? e.message : String(e),
+        );
+      }
+      pushHistory({
+        role: "tool",
+        tool_call_id: tc.id,
+        content: withHint(truncateToolResult(tc.name, resultText), repeatHint),
       });
       continue;
     }
@@ -2873,25 +2942,19 @@ async function handleToolCalls(calls: ToolCall[], loading: HTMLElement, budget: 
       await invokeTool(tc, "set_volume", { level: tc.args.level, mute: tc.args.mute });
     }
     if (tc.name === "set_reminder") {
-      const minutes = Number(tc.args.minutes) || 1;
+      const minutes = Math.max(1, Number(tc.args.minutes) || 1);
       const message = String(tc.args.message || "时间到了");
-      const ms = Math.max(5000, Math.min(86400000, minutes * 60000));
-      const reminderId = `rem_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-      const reminder: ActiveReminder = { id: reminderId, message, dueAt: Date.now() + ms, createdAt: Date.now() };
-      activeReminders.set(reminderId, reminder);
-      setTimeout(() => {
-        // 只认还活着的提醒：避免取消/重复计时后旧回调又触发一次
-        if (!activeReminders.has(reminderId)) return;
-        activeReminders.delete(reminderId);
-        boostMood("reminder_done");
-        toast(`提醒：${message}`, "info");
-        // 到点 = 任务完成，自动闭环，不要求用户再点确认
-        completeReminderTask(message);
-      }, ms);
+      createTodo({
+        title: message,
+        type: "single",
+        importance: 1,
+        difficulty: 1,
+        remindAt: Date.now() + Math.min(86400000, minutes * 60000),
+      });
       pushHistory({
         role: "tool",
         tool_call_id: tc.id,
-        content: `已设定 ${minutes} 分钟后提醒：${message}（到点会自动标记完成）`,
+        content: `已加入人升系统：${minutes} 分钟后提醒「${message}」`,
       });
     }
     if (tc.name === "get_weather") {
@@ -3621,7 +3684,7 @@ async function generateProactive(cancelled: () => boolean): Promise<boolean> {
     outputLanguage: outLang,
     previousGreeting: previous ? { summary: previous.summary, greeting: previous.greeting } : null,
     recentGreetingTopics: todayTopics,
-  });
+  }) + (getProactiveContext() ? `\n\n${getProactiveContext()}` : "");
 
 
   let streamed = "";

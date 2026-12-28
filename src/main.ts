@@ -106,6 +106,9 @@ import { listActions } from "./live2d/actions";
 import { setupTrashDrop } from "./features/trash/TrashHandler";
 import { setupContextMenu, type MenuItemSpec } from "./ui/ContextMenu";
 import { openSettingsPanel, closeSettingsPanel } from "./ui/SettingsPanel";
+import { startFullscreenWatcher, isFullscreenNow } from "./utils/fullscreen";
+import { loadFeatureSettings } from "./features/settings/FeatureSettings";
+import { autoHidePet, autoShowPet, isPetManuallyHidden } from "./utils/petVisibility";
 import { trackEvent, incrementInteractionCount, trackAppUse, trackMusic } from "./features/diary/DiaryEventTracker";
 import { checkAndGenerateDiary, takeDiaryStorageWarning, loadDiaries } from "./features/diary/DiaryManager";
 import { formatWeatherHtml } from "./features/weather/WeatherFormat";
@@ -127,6 +130,10 @@ import { ACTIVITY_LABEL, nextActivity, type ActivityLevel } from "./utils/settin
 import { astrobotOn } from "./bridges/astrobot";
 import { openAssistant, repositionAssistantBubbles, showWakeBubble } from "./assistant/AssistantPanel";
 import { pluginRuntime, configurePluginHost } from "./plugins/runtime";
+import { registerFeatures } from "./app/registerFeatures";
+import { initFeatures, getMenuItems } from "./app/featureRegistry";
+import { setFeaturePanelModelRectProvider } from "./app/FeaturePanel";
+import { recordInteraction } from "./features/progress/ProgressStore";
 import { absorbDiaryFacts, setLifecycle, triggerProactive, closeAssistant, clearBubbles, clearApiKeyCache, clearImageKeyCache, clearHistory, isAssistantBusy, sayPetLine, setModelRectProvider, fitBubbleHeights, rearmIdleTimer } from "./assistant/AssistantPanel";
 import { getSpeechRecognizer } from "./asr/SpeechRecognizer";
 import { repositionLyricBubble } from "./music/LyricBubble";
@@ -149,11 +156,13 @@ import { showEmotionPopup } from "./assistant/EmotionPopups";
 import { listMiniGames, openMiniGame, closeMiniGame, isMiniGameOpen, activeMiniGameId, setMiniGameLifecycle } from "./games/host";
 import { startMusicLyrics, stopMusicLyrics, noteAudioLevel, isSinging, setLyricsTranslate } from "./music/NowPlaying";
 import { registerRiichiGame } from "./games/riichi";
+import { registerMinesweeperGame } from "./games/minesweeper";
+import { registerGomokuGame } from "./games/gomoku";
 import { clearPetTalkKeyCache } from "./games/riichi/petTalk";
 import { RIICHI_SOUND_SETTINGS_EVENT } from "./games/riichi/sound";
 import { getUnreadAnnouncement, markAnnounced } from "./features/Announcement";
 import { checkForUpdate, performUpdate, UpdateCheckErrorExt } from "./updater/UpdateManager";
-import { setupReminder, getReminders, removeReminder, openReminderModal, fmtReminderTime } from "./ui/ReminderPanel";
+import { setupReminder, getReminders, removeReminder, openReminderModal, fmtReminderTime } from "./features/todo/ReminderBridge";
 import {
   logicalRectToPhysicalRegion,
   regionFingerprint,
@@ -273,22 +282,49 @@ function playReminderSound() {
   } catch { /* 忽略 */ }
 }
 
-/** 模型头顶大 toast（2 秒消失） */
+/** 模型头顶大 toast（2 秒消失；点击/关闭可提前取消） */
 function showBigReminder(text: string) {
+  // 全屏游戏/视频：只响提示音，绝不弹居中面板
+  if (isFullscreenNow() && loadFeatureSettings().fullscreen.dndOnlySound) {
+    playReminderSound();
+    return;
+  }
   const el = document.createElement("div");
   el.className = "big-toast";
-  el.textContent = text;
+  el.title = "点击关闭";
+  el.setAttribute("data-petra-interactive", "true");
+  const label = document.createElement("span");
+  label.className = "big-toast-text";
+  label.textContent = text;
+  const close = document.createElement("button");
+  close.className = "big-toast-close";
+  close.type = "button";
+  close.textContent = "×";
+  close.title = "关闭提醒";
+  el.append(label, close);
   document.body.appendChild(el);
   // 定位：模型顶部上方居中
   const mr = getModelRect();
   el.style.left = `${Math.round(mr.left + mr.width / 2)}px`;
   el.style.bottom = `${Math.round(window.innerHeight - mr.top + 14)}px`;
   el.style.transform = "translateX(-50%)";
-  // 2 秒消失
-  setTimeout(() => {
+  // 2 秒消失；点击提示或 × 可立即关闭
+  let closed = false;
+  const dismiss = () => {
+    if (closed) return;
+    closed = true;
     el.classList.add("bye");
     setTimeout(() => el.remove(), 300);
-  }, 2000);
+  };
+  close.addEventListener("click", (e) => {
+    e.stopPropagation();
+    dismiss();
+  });
+  el.addEventListener("click", (e) => {
+    if ((e.target as HTMLElement) === close) return;
+    dismiss();
+  });
+  setTimeout(dismiss, 2000);
   playReminderSound();
 }
 
@@ -296,6 +332,11 @@ function showBigReminder(text: string) {
 document.addEventListener("reminder-due", ((e: CustomEvent) => {
   showBigReminder((e.detail as any).text ?? "提醒时间到！");
 }) as EventListener);
+
+// 全屏游戏里只响提示音
+document.addEventListener("reminder-sound", () => {
+  playReminderSound();
+});
 
 // 交互时间常量（ms）
 const PROACTIVE_GREET_INTERVAL = 20 * 60 * 1000; // 小助手主动问候间隔
@@ -1525,6 +1566,9 @@ async function boot() {
   // 菜单开关在正式构建里也可见，提前在 boot 里按 dev 创建会让打包版"有开关无效果"。
   // 气泡按桌宠当前位置摆放（放它上方），别把桌宠挡住
   setModelRectProvider(getModelRect);
+  // 人升系统：注册菜单/工具；调度器在 setupReminder 之后启动，避免抢在旧数据迁移前
+  registerFeatures();
+  setFeaturePanelModelRectProvider(getModelRect);
   // 插件 Host：插件运行在 Worker 里，pet.say 等能力通过这个回调回到主窗口。
   // 初始化失败不能拖垮桌宠启动；单个插件的错误保留在插件面板里显示。
   configurePluginHost({
@@ -1803,6 +1847,7 @@ async function boot() {
     },
   );
   setupReminder();
+  await initFeatures();
 
   setupContextMenu(
     () => buildCompactMenu(engine),
@@ -1838,6 +1883,58 @@ async function boot() {
   const setTickerFps = (n: number) => {
     try { app.app.ticker.maxFPS = n; } catch { /* 未初始化时忽略 */ }
   };
+
+  // 全屏应用（游戏/视频）：隐藏桌宠、暂停漫游/主动打扰/歌词/整点播报，降低帧率。
+  // 窗口化工作时保持置顶；全屏退出后自动恢复。
+  // 手动隐藏（托盘收起/右键“隐藏”）优先级最高：自动显示由 Rust 侧拒绝，
+  // 直到用户再次手动显示。fullscreen.ts 内部对采样做了防抖，避免状态抖动反复显隐。
+  let petHiddenByFullscreen = false;
+  let fullscreenNow = false;
+  const restoreAfterFullscreen = () => {
+    void autoShowPet().then((shown) => {
+      if (shown) {
+        void invoke("set_topmost", { on: true, persist: false }).catch(() => {});
+      }
+    });
+  };
+  startFullscreenWatcher((fullscreen) => {
+    fullscreenNow = fullscreen;
+    const feature = loadFeatureSettings().fullscreen;
+    if (fullscreen) {
+      if (feature.autoHide) {
+        void autoHidePet().then((hid) => {
+          if (!hid) return;
+          // 极端竞态：隐藏的 IPC 还没回来，全屏状态已经切回窗口模式 → 立即恢复
+          if (fullscreenNow) {
+            petHiddenByFullscreen = true;
+          } else {
+            restoreAfterFullscreen();
+          }
+        });
+      }
+      if (feature.reduceResources) {
+        setTickerFps(4);
+        engine?.suspend(24 * 60 * 60 * 1000);
+        closeAssistant();
+        clearBubbles();
+        ttsPlayer.stop();
+        stopMusicLyrics();
+        stopHourlyChime();
+      }
+      return;
+    }
+    if (petHiddenByFullscreen) {
+      petHiddenByFullscreen = false;
+      // 用户可能在全屏期间手动隐藏过：autoShowPet 会返回 false，此时绝不恢复显示
+      restoreAfterFullscreen();
+    }
+    if (feature.reduceResources) {
+      setTickerFps(30);
+      engine?.suspend(0);
+      if (settings.musicLyrics) startMusicLyrics();
+      if (settings.hourlyChime) startHourlyChime(onHourlyChime, chimeOptions());
+    }
+  });
 
   // 左键：按住可拖动桌宠；轻点（<6px 未拖）算"摸头"反应或打开小助手。
   // 非待机：拖动走 Rust 原生跟随线程（GetCursorPos → SetWindowPos，8ms，零每帧 IPC）。
@@ -1963,6 +2060,7 @@ async function boot() {
         view.playClick();
         reactToTouch();
         incrementInteractionCount();
+        recordInteraction();
         showInfoPanel();
         if (settings.assistant.enabled) {
           openAssistant(getModelRect());
@@ -2418,10 +2516,12 @@ async function onWakeWord(): Promise<void> {
   if (wakeTestRunning) return; // 自检期间只计数，不弹面板
   const s = loadSettings();
   if (!s.assistant.enabled) return;
+  // 用户手动隐藏后，语音唤醒等自动行为一律不再显示桌宠（手动显示优先）
+  if (await isPetManuallyHidden()) return;
   const win = getCurrentWindow();
   try {
-    // ① 从「隐藏」恢复：菜单里的隐藏走 Rust 的 hide_pet，单纯 win.show() 不一定能还原
-    await invoke("show_pet").catch(() => {});
+    // ① 从自动隐藏恢复：手动隐藏已在上面拦截，这里只走自动显示
+    await autoShowPet();
     // ② 待机模式（沉到屏幕边缘）要先醒过来，否则人在这儿但看不见
     if (loadSettings().idleMode) {
       const st = loadSettings();
@@ -3702,6 +3802,11 @@ function buildCompactMenu(engine: BehaviorEngine): MenuItemSpec[] {
   const power = all.find((i) => i.id === "power");
   return [
     ...kept,
+    ...getMenuItems().map((item) => ({
+      id: item.id,
+      label: item.label,
+      onPick: () => item.onClick(),
+    })),
     { id: "sep", separator: true },
     {
       id: "open-control-panel",
@@ -4221,11 +4326,18 @@ const PANEL_FIELD_LABELS: Record<string, string> = {
  * 而控制面板是「看着它调」的 —— 用户一打开面板却只看到半个身子，等于没法用。
  * 待机模式下不动位置：那是它自己要睡在边上，硬拽回来会和引擎打架。
  */
-async function ensurePetVisible(): Promise<void> {
+async function ensurePetVisible(manual = false): Promise<boolean> {
   try {
-    await invoke("show_pet");
+    if (manual) {
+      // 手动显示（面板「把桌宠叫到前面」等）：解除「手动隐藏」优先状态
+      await invoke("show_pet");
+    } else {
+      // 自动唤起：用户手动隐藏后一律不显示（优先级最高）
+      if (await isPetManuallyHidden()) return false;
+      await autoShowPet();
+    }
     await invoke("set_topmost", { on: true, persist: false });
-    if (settings.idleMode) return;
+    if (settings.idleMode) return true;
     const win = getCurrentWindow();
     const pos = await win.outerPosition(); // 物理像素
     const size = await win.outerSize();
@@ -4245,8 +4357,10 @@ async function ensurePetVisible(): Promise<void> {
       savePetPosition(nx / scaleFactor, ny / scaleFactor);
       toast("你把我跳出屏幕了，我挪回来啦");
     }
+    return true;
   } catch (e) {
     console.warn("把桌宠叫到前面失败", e);
+    return false;
   }
 }
 
@@ -4944,7 +5058,7 @@ function runPanelAction(id: string, payload?: unknown): void {
   // 「把桌宠叫到前面」不是菜单项，是面板自己的入口：被隐藏/被窗口压住时用
   if (id === "show-pet") {
     void invoke("debug_mark", { msg: "[panel] 把桌宠叫到前面" }).catch(() => {});
-    void ensurePetVisible().then(() => toast("我在这儿～"));
+    void ensurePetVisible(true).then((ok) => { if (ok) toast("我在这儿～"); });
     return;
   }
   // 「检查全部功能」：只做「能不能在菜单里找到并执行」的静态核对，不真的点下去，
@@ -5537,7 +5651,7 @@ function updateInfoPanelContent(el: HTMLElement, companion: string, weather: str
   el.querySelectorAll(".info-rm-del").forEach((btn) => {
     btn.addEventListener("pointerdown", (e) => {
       e.stopPropagation();
-      const id = Number((btn as HTMLElement).dataset.id);
+      const id = String((btn as HTMLElement).dataset.id ?? "");
       removeReminder(id);
       // 刷新信息版内容（重新拉一次天气/陪伴）
       const c = formatDuration(Date.now() - companionStart);
@@ -6986,6 +7100,8 @@ function toggleAudio(on: boolean) {
 
 // 注册小游戏（右键菜单「🎮 小游戏」入口）
 registerRiichiGame();
+registerMinesweeperGame();
+registerGomokuGame();
 
 void boot();
 

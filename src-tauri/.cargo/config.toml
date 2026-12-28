@@ -1,0 +1,10 @@
+[env]
+# 本机 MSVC cl /Z7 写调试记录到默认 %TEMP% 会报 D8050（无法写临时文件）；
+# 构建期统一改用仓库内固定目录，避免依赖用户 shell 的 TEMP/TMP。
+TEMP = { value = "build-tmp", relative = true }
+TMP = { value = "build-tmp", relative = true }
+# sherpa-rs 的 bindgen 需要 libclang（本机使用 IDA 自带的 libclang.dll 目录）
+LIBCLANG_PATH = "C:\\Program Files\\IDA Professional 9.3"
+# sherpa-onnx 预编译库（scripts/fetch-sherpa.ps1 的解压结果）
+SHERPA_LIB_PATH = "C:\\Users\\rwlwww\\petra-sherpa\\prebuilt\\sherpa-onnx-v1.12.9-win-x64-shared"
+

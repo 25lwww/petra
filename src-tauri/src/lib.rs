@@ -1132,11 +1132,69 @@ fn save_topmost_pref(app: &AppHandle, on: bool) {
     }
 }
 
+/// 用户手动隐藏的优先级最高：一旦手动收起，任何自动逻辑（全屏/窗口检测、
+/// 语音唤醒、面板唤起）都不得再显示主窗口，直到用户手动显示（托盘点击、
+/// 全局快捷键、右键菜单「显示」等）。
+static PET_MANUALLY_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// 手动隐藏（右键菜单「隐藏」/托盘点击收起）。
 #[tauri::command]
 fn hide_pet(app: AppHandle) {
+    PET_MANUALLY_HIDDEN.store(true, Ordering::SeqCst);
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.hide();
     }
+}
+
+/// 手动显示（托盘点击展开/右键菜单「显示」/控制面板「把桌宠叫到前面」）。
+#[tauri::command]
+fn show_pet(app: AppHandle) {
+    PET_MANUALLY_HIDDEN.store(false, Ordering::SeqCst);
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}
+
+/// 自动隐藏（全屏/窗口检测用）：不改变「用户手动隐藏」状态；手动隐藏期间直接忽略。
+/// 返回是否真的执行了隐藏，前端据此决定之后是否要自动恢复。
+#[tauri::command]
+fn auto_hide_pet(app: AppHandle) -> bool {
+    if PET_MANUALLY_HIDDEN.load(Ordering::SeqCst) {
+        return false;
+    }
+    if let Some(win) = app.get_webview_window("main") {
+        if !win.is_visible().unwrap_or(false) {
+            return false;
+        }
+        let _ = win.hide();
+        return true;
+    }
+    false
+}
+
+/// 自动显示（退出全屏/窗口恢复用）：手动隐藏期间一律不显示。
+/// 返回是否真的执行了显示。
+#[tauri::command]
+fn auto_show_pet(app: AppHandle) -> bool {
+    if PET_MANUALLY_HIDDEN.load(Ordering::SeqCst) {
+        return false;
+    }
+    if let Some(win) = app.get_webview_window("main") {
+        if win.is_visible().unwrap_or(false) {
+            return false;
+        }
+        let _ = win.show();
+        return true;
+    }
+    false
+}
+
+/// 查询当前是否处于「用户手动隐藏」状态（语音唤醒等自动唤起前先问一句）。
+#[tauri::command]
+fn is_pet_manually_hidden() -> bool {
+    PET_MANUALLY_HIDDEN.load(Ordering::SeqCst)
 }
 
 /// 从已存的窗口状态 JSON 里读 topmost；缺字段 / 文件损坏 → None（由调用方定默认值）。
@@ -1172,14 +1230,6 @@ fn set_topmost(
 #[tauri::command]
 fn is_topmost(state: State<'_, TopmostState>) -> bool {
     state.enabled.load(Ordering::SeqCst)
-}
-
-#[tauri::command]
-fn show_pet(app: AppHandle) {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.show();
-        let _ = win.set_focus();
-    }
 }
 
 /// 诊断通道入口：前端所有报错/阶段埋点汇集于此（stdout + 日志文件）。
@@ -1891,6 +1941,90 @@ fn spawn_drag_follower(app: AppHandle) {
 ///
 /// 桌宠自己的窗口（点击、开面板、弹气泡）经常就是前台窗口，直接返回会永远
 /// 识别成"Petra"。所以从前景窗口沿 z 序往下找第一个不属于本进程、且可见的窗口
+/// 前台窗口是否处于“全屏”状态。
+///
+/// 用于两件事：
+///  1. 全屏游戏/视频时隐藏桌宠、停止漫游与主动打扰；
+///  2. 待办提醒在游戏里只响提示音，不弹居中面板。
+///
+/// 判定刻意保守：窗口必须覆盖整个显示器、没有标题栏/可调边框，且不是最大化。
+/// 这样普通的最大化工作窗口不会误判成全屏。
+#[cfg(windows)]
+#[tauri::command]
+fn foreground_fullscreen() -> bool {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect,
+        GetWindowThreadProcessId, IsWindowVisible, IsZoomed, GWL_STYLE, GW_HWNDNEXT,
+        WS_CAPTION, WS_THICKFRAME,
+    };
+
+    unsafe {
+        let mut hwnd: HWND = GetForegroundWindow();
+        if hwnd.is_invalid() {
+            return false;
+        }
+        let own_pid = std::process::id();
+        let mut walked = 0u32;
+        // 与 active_window_title 一样：跳过桌宠自己的置顶窗口，找下面真正在用的窗口
+        loop {
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != own_pid && IsWindowVisible(hwnd).as_bool() {
+                break;
+            }
+            let next = match GetWindow(hwnd, GW_HWNDNEXT) {
+                Ok(h) => h,
+                Err(_) => return false,
+            };
+            if next.is_invalid() || next == hwnd || walked >= 200 {
+                return false;
+            }
+            hwnd = next;
+            walked += 1;
+        }
+
+        let mut cls = [0u16; 128];
+        let cls_len = GetClassNameW(hwnd, &mut cls);
+        let class = String::from_utf16_lossy(&cls[..cls_len.max(0) as usize]);
+        // 桌面/任务栏不是“全屏应用”，否则用户点一下桌面桌宠就消失
+        if class == "Progman" || class == "WorkerW" || class == "Shell_TrayWnd" {
+            return false;
+        }
+        if IsZoomed(hwnd).as_bool() {
+            return false;
+        }
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        if style & (WS_CAPTION.0 | WS_THICKFRAME.0) != 0 {
+            return false;
+        }
+
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err() {
+            return false;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return false;
+        }
+        let m = info.rcMonitor;
+        rect.left <= m.left && rect.top <= m.top && rect.right >= m.right && rect.bottom >= m.bottom
+    }
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+fn foreground_fullscreen() -> bool {
+    false
+}
+
 /// —— 也就是桌宠底下那层，主人真正在用的那个。
 #[cfg(windows)]
 #[tauri::command]
@@ -3516,6 +3650,18 @@ fn send_notification(title: String, body: String) {
         $form.BackColor = [System.Drawing.Color]::FromArgb(255,245,248);
         $form.Size = New-Object System.Drawing.Size(340,120);
         $form.StartPosition = 'CenterScreen'; $form.TopMost = $true;
+        $form.Add_Click({{ $form.Close() }});
+        $close = New-Object System.Windows.Forms.Button;
+        $close.Text = '×';
+        $close.Size = New-Object System.Drawing.Size(30,26);
+        $close.Location = New-Object System.Drawing.Point(300,4);
+        $close.FlatStyle = 'Flat';
+        $close.FlatAppearance.BorderSize = 0;
+        $close.BackColor = $form.BackColor;
+        $close.ForeColor = [System.Drawing.Color]::FromArgb(208,106,154);
+        $close.Font = New-Object System.Drawing.Font('Microsoft YaHei',12,[System.Drawing.FontStyle]::Bold);
+        $close.Add_Click({{ $form.Close() }});
+        $form.Controls.Add($close);
         $t = New-Object System.Windows.Forms.Label;
         $t.Text = '{}';
         $t.Font = New-Object System.Drawing.Font('Microsoft YaHei',11,[System.Drawing.FontStyle]::Bold);
@@ -3528,6 +3674,7 @@ fn send_notification(title: String, body: String) {
         $c.ForeColor = [System.Drawing.Color]::FromArgb(90,60,90);
         $c.AutoSize = $true; $c.Location = New-Object System.Drawing.Point(22,40);
         $form.Controls.Add($c);
+        $close.BringToFront();
         $tm = New-Object System.Windows.Forms.Timer; $tm.Interval = 6000;
         $tm.Add_Tick({{ $form.Close() }}); $tm.Start();
         $form.ShowDialog()"#,
@@ -5811,6 +5958,8 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             // 与全局快捷键唤起路径（assist_hotkey 回调）保持一致。
             "open-control-panel" => {
                 if let Some(win) = app.get_webview_window("main") {
+                    // 托盘菜单是用户主动操作：视作手动显示，解除「手动隐藏」优先状态
+                    PET_MANUALLY_HIDDEN.store(false, Ordering::SeqCst);
                     let _ = win.show();
                     let _ = win.unminimize();
                     let _ = win.set_focus();
@@ -5852,8 +6001,12 @@ fn toggle_window(app: &AppHandle) {
             let _ = win.show();
             let _ = win.set_focus();
         } else if win.is_visible().unwrap_or(false) {
+            // 托盘左键收起 = 用户手动隐藏：优先级最高，自动逻辑之后不得再显示
+            PET_MANUALLY_HIDDEN.store(true, Ordering::SeqCst);
             let _ = win.hide();
         } else {
+            // 托盘左键展开 = 用户手动显示
+            PET_MANUALLY_HIDDEN.store(false, Ordering::SeqCst);
             let _ = win.show();
             let _ = win.unminimize();
             let _ = win.set_focus();
@@ -6144,7 +6297,9 @@ fn register_assistant_shortcut(
             if event.state() == ShortcutState::Pressed {
                 // 无论窗口被托盘隐藏，还是被其它窗口挡住，都先唤出并拉到前台。
                 // 按下快捷键本身是一次键盘输入，Windows 允许本进程把窗口提到最前。
+                // 全局快捷键是用户手动操作：解除「手动隐藏」优先状态。
                 if let Some(win) = app.get_webview_window("main") {
+                    PET_MANUALLY_HIDDEN.store(false, Ordering::SeqCst);
                     let _ = win.show();
                     let _ = win.set_focus();
                 }
@@ -6517,7 +6672,8 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     let app = builder
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            // 第二次启动：把主窗口拉到前台
+            // 第二次启动：把主窗口拉到前台（用户再次启动 = 手动显示）
+            PET_MANUALLY_HIDDEN.store(false, Ordering::SeqCst);
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.show();
                 let _ = w.unminimize();
@@ -6565,6 +6721,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             trash_files, work_area_at, cursor_pos, hide_pet, set_topmost, is_topmost, show_pet,
+            auto_hide_pet, auto_show_pet, is_pet_manually_hidden, foreground_fullscreen,
             quit_app, restart_app, debug_mark, debug_panic_test, debug_log_error, debug_log_warn, app_heartbeat, read_file_bytes, save_psd,
             export_text_to_desktop,
             read_psd, list_models, read_model_manifest, read_builtin_psd,

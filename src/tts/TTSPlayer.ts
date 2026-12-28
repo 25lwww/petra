@@ -431,6 +431,15 @@ class TTSPlayer {
     return this.enabled && Boolean(this.apiKey) && Boolean(this.speakerId);
   }
 
+  /** 直接朗读一句（提醒/完成台词用），复用 pushDelta + flush 的队列。 */
+  speak(text: string) {
+    const clean = (text ?? "").trim();
+    if (!clean || !this.configured) return;
+    this.stopped = false;
+    this.pushDelta(/[。！？!?…]$/.test(clean) ? clean : `${clean}。`);
+    this.flush();
+  }
+
   pushDelta(delta: string) {
     if (!this.enabled || !this.apiKey || !this.speakerId) return;
     if (this.stopped) return;

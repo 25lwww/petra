@@ -1,0 +1,206 @@
+.shop-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.shop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.shop-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffd6f1;
+}
+
+.shop-balance {
+  font-size: 13px;
+  font-weight: 700;
+  color: #ffd08a;
+}
+
+.shop-toolbar {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.shop-add {
+  border: 0;
+  border-radius: 9px;
+  padding: 7px 12px;
+  background: linear-gradient(180deg, #ffd6f1, #f7b8dd);
+  color: #2a1b2a;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.shop-items {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shop-item {
+  border: 1px solid rgba(255, 214, 240, 0.14);
+  border-radius: 11px;
+  padding: 9px 10px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.shop-item-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.shop-item-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.shop-item-price {
+  font-size: 12px;
+  font-weight: 700;
+  color: #ffd08a;
+  white-space: nowrap;
+}
+
+.shop-item-line {
+  margin-top: 5px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: rgba(244, 234, 246, 0.62);
+}
+
+.shop-item-meta {
+  margin-top: 5px;
+  font-size: 10.5px;
+  color: rgba(244, 234, 246, 0.5);
+}
+
+.shop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.shop-btn {
+  border: 0;
+  border-radius: 7px;
+  padding: 5px 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(244, 234, 246, 0.82);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.shop-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.shop-btn.primary {
+  background: rgba(255, 122, 168, 0.28);
+  color: #fff;
+}
+
+.shop-btn.danger {
+  color: #ff9c9c;
+}
+
+.shop-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.shop-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shop-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.shop-field-label {
+  width: 84px;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: rgba(244, 234, 246, 0.62);
+}
+
+.shop-input,
+.shop-select {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid rgba(255, 214, 240, 0.18);
+  border-radius: 8px;
+  padding: 6px 8px;
+  background: rgba(0, 0, 0, 0.2);
+  color: #f4eaf6;
+  font-size: 12px;
+  outline: none;
+}
+
+.shop-input:focus,
+.shop-select:focus {
+  border-color: rgba(255, 214, 240, 0.5);
+}
+
+.shop-form-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.shop-form-actions .shop-btn {
+  flex: 1;
+  padding: 8px;
+  font-size: 12px;
+}
+
+.shop-history-title {
+  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(244, 234, 246, 0.62);
+}
+
+.shop-history {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.shop-history-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10.5px;
+  color: rgba(244, 234, 246, 0.52);
+}
+
+.shop-history-time {
+  width: 74px;
+  flex-shrink: 0;
+}
+
+.shop-history-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shop-history-price {
+  color: #ffd08a;
+}

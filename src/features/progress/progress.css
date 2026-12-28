@@ -1,0 +1,107 @@
+.progress-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.pg-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffd6f1;
+}
+
+.pg-card {
+  border: 1px solid rgba(255, 214, 240, 0.14);
+  border-radius: 11px;
+  padding: 10px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.pg-card-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pg-card-label {
+  font-size: 11px;
+  color: rgba(244, 234, 246, 0.62);
+}
+
+.pg-card-value {
+  font-size: 14px;
+  font-weight: 700;
+  color: #ffd6f1;
+}
+
+.pg-bar {
+  height: 6px;
+  margin-top: 7px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.pg-bar-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.25s ease;
+}
+
+.pg-bar-fill.affection {
+  background: linear-gradient(90deg, #ff9ec7, #ff5f9e);
+}
+
+.pg-bar-fill.exp {
+  background: linear-gradient(90deg, #ffd08a, #ff9f43);
+}
+
+.pg-hint {
+  margin-top: 6px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: rgba(244, 234, 246, 0.48);
+}
+
+.pg-title-row {
+  display: flex;
+  gap: 6px;
+}
+
+.pg-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid rgba(255, 214, 240, 0.18);
+  border-radius: 8px;
+  padding: 6px 8px;
+  background: rgba(0, 0, 0, 0.2);
+  color: #f4eaf6;
+  font-size: 12px;
+  outline: none;
+}
+
+.pg-input:focus {
+  border-color: rgba(255, 214, 240, 0.5);
+}
+
+.pg-btn {
+  border: 0;
+  border-radius: 8px;
+  padding: 6px 10px;
+  background: rgba(255, 122, 168, 0.28);
+  color: #fff;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pg-btn:hover {
+  background: rgba(255, 122, 168, 0.42);
+}

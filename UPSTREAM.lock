@@ -1,0 +1,5 @@
+upstream: ks-kbl/petra
+tag: v0.4.0
+commit: d5f0e894f7f4a64ef1b41eaa098f64990c5006ab
+date: 2026-11-22
+previous: Wumiu/Petra v0.3.6 (69b378a07d546300648a90533fe7878d1b94dea5)
