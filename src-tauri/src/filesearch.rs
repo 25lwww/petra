@@ -513,18 +513,35 @@ fn search_index(entries: &[Entry], query: &str, limit: usize) -> Vec<FileHit> {
 }
 
 /// 搜索本地文件索引（纯文件名/路径匹配）。返回给前端展示用；不包含文件内容。
+///
+/// 必须放在阻塞线程池里执行：百万级索引的模糊扫描可能耗时较长，直接在同步命令里
+/// 运行会占住 Tauri 主线程，桌宠在这段时间内无法重绘/响应点击。
 #[tauri::command]
-pub fn search_files(state: tauri::State<'_, FileSearchState>, query: String, limit: Option<u32>) -> FileSearchResponse {
+pub async fn search_files(
+    state: tauri::State<'_, FileSearchState>,
+    query: String,
+    limit: Option<u32>,
+) -> Result<FileSearchResponse, String> {
     let limited: String = query.trim().chars().take(MAX_QUERY_CHARS).collect();
-    let idx = state.shared.lock().unwrap();
-    let hits = if limited.is_empty() { Vec::new() } else { search_index(&idx.entries, &limited, limit.unwrap_or(20) as usize) };
-    FileSearchResponse {
-        ready: idx.ready,
-        indexing: idx.building,
-        total: idx.entries.len(),
-        truncated: idx.truncated,
-        hits,
-    }
+    let shared = state.shared.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // 索引线程 panic 导致锁中毒时也继续工作，避免一次异常后文件搜索永久不可用。
+        let idx = shared.lock().unwrap_or_else(|e| e.into_inner());
+        let hits = if limited.is_empty() {
+            Vec::new()
+        } else {
+            search_index(&idx.entries, &limited, limit.unwrap_or(20) as usize)
+        };
+        FileSearchResponse {
+            ready: idx.ready,
+            indexing: idx.building,
+            total: idx.entries.len(),
+            truncated: idx.truncated,
+            hits,
+        }
+    })
+    .await
+    .map_err(|e| format!("文件搜索任务异常：{e}"))
 }
 
 /// 文件候选弹窗的数据（主窗口 → Rust 保存 → 独立弹窗读取/监听）
@@ -540,6 +557,9 @@ pub struct FileResultsStore(pub Mutex<Option<FileResultsPayload>>);
 
 const POPUP_W: f64 = 520.0;
 
+/// 串行化候选弹窗的创建：连续两次 find_files 同时进来时，只允许一个线程 build 同名窗口。
+static POPUP_BUILD_LOCK: Mutex<()> = Mutex::new(());
+
 fn popup_height(rows: usize) -> f64 {
     // 头部 + 每行 56px + 上下留白；限制在 160~620 之间
     (80.0 + rows.min(10) as f64 * 56.0).clamp(160.0, 620.0)
@@ -547,7 +567,7 @@ fn popup_height(rows: usize) -> f64 {
 
 /// 把弹窗窗口放到主显示器正中（物理像素），与桌宠主窗口的位置完全无关。
 fn place_popup_centered(app: &tauri::AppHandle, win: &tauri::WebviewWindow, height: f64) {
-    use tauri::{LogicalSize, Manager, PhysicalPosition};
+    use tauri::{LogicalSize, PhysicalPosition};
     let _ = win.set_size(LogicalSize::new(POPUP_W, height));
     let monitor = app
         .primary_monitor()
@@ -563,45 +583,76 @@ fn place_popup_centered(app: &tauri::AppHandle, win: &tauri::WebviewWindow, heig
     let _ = win.set_position(PhysicalPosition::new(x, y));
 }
 
-/// 在屏幕中央弹出文件候选窗口（独立小窗；不移动桌宠主窗口）。已存在则复用并刷新数据。
+/// 在工作线程里查找/创建候选弹窗、居中、填入新数据并显示。
+///
+/// 注意：**不能**在同步 Tauri 命令或事件处理器里调用 `WebviewWindowBuilder::build()`。
+/// Windows 上同步命令运行在主线程，而 WebView2 创建需要主线程继续泵事件循环，
+/// 会形成自锁：窗口建不出来，整只桌宠也永远不再响应。Tauri 的
+/// `WebviewWindowBuilder::new` 文档明确要求用 async 命令 / 独立线程创建窗口。
+fn present_results_window(
+    app: &tauri::AppHandle,
+    payload: FileResultsPayload,
+    height: f64,
+) -> Result<(), String> {
+    use tauri::{Emitter, Manager};
+    // 上一次异常导致的锁中毒不应让弹窗功能永久失效。
+    let _build_guard = POPUP_BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let win = match app.get_webview_window("file-results") {
+        Some(w) => w,
+        None => {
+            crate::log_line(&format!(
+                "[filesearch] 创建文件候选弹窗（{} 条结果）",
+                payload.hits.len()
+            ));
+            tauri::WebviewWindowBuilder::new(
+                app,
+                "file-results",
+                tauri::WebviewUrl::App("file-results.html".into()),
+            )
+            .title("Petra · 文件搜索")
+            .inner_size(POPUP_W, height)
+            .decorations(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .visible(false)
+            .shadow(false)
+            .build()
+            .map_err(|e| {
+                crate::log_line(&format!("[filesearch] 创建文件候选弹窗失败：{e}"));
+                format!("无法创建文件搜索窗口：{e}")
+            })?
+        }
+    };
+    place_popup_centered(app, &win, height);
+    let _ = win.emit("file-results:data", payload);
+    let _ = win.show();
+    let _ = win.set_focus();
+    Ok(())
+}
+
+/// 更新候选数据并在屏幕中央显示独立弹窗（不移动桌宠主窗口）；窗口已存在则复用。
+///
+/// 异步命令 + `spawn_blocking`：窗口创建放到独立工作线程，主线程继续处理事件循环，
+/// 从根上避开 Windows WebView2 的同步创建死锁；搜索再慢也不会冻结桌宠。
 #[tauri::command]
-pub fn show_file_results(
+pub async fn show_file_results(
     app: tauri::AppHandle,
     store: tauri::State<'_, FileResultsStore>,
     query: String,
     hits: Vec<FileHit>,
 ) -> Result<(), String> {
-    use tauri::{Emitter, Manager};
     let payload = FileResultsPayload { query, hits };
-    let rows = payload.hits.len();
-    let height = popup_height(rows);
-    if let Ok(mut slot) = store.0.lock() {
+    let height = popup_height(payload.hits.len());
+    {
+        // 用短临界区保存数据，绝不跨 await 持锁。
+        let mut slot = store.0.lock().unwrap_or_else(|e| e.into_inner());
         *slot = Some(payload.clone());
     }
-    let win = match app.get_webview_window("file-results") {
-        Some(w) => w,
-        None => tauri::WebviewWindowBuilder::new(
-            &app,
-            "file-results",
-            tauri::WebviewUrl::App("file-results.html".into()),
-        )
-        .title("Petra · 文件搜索")
-        .inner_size(POPUP_W, height)
-        .decorations(false)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .visible(false)
-        .shadow(false)
-        .build()
-        .map_err(|e| format!("无法创建文件搜索窗口：{e}"))?,
-    };
-    place_popup_centered(&app, &win, height);
-    let _ = win.emit("file-results:data", payload);
-    let _ = win.show();
-    let _ = win.set_focus();
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || present_results_window(&app, payload, height))
+        .await
+        .map_err(|e| format!("文件候选窗口任务异常：{e}"))?
 }
 
 /// 弹窗页面加载时拉取最近一次数据（没有数据返回 None）
