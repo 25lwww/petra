@@ -5589,16 +5589,16 @@ function toggleModelAdjustPanel() {
     // 眼球移动范围：左/右眼分别按方向限制最终视线偏移（1 = 不额外限制）。
     // 两只眼的虹膜可移动余量可能不同，分开调才能解决"一只眼像翻白眼"的问题。
     const leftEyeDefs: ParamDef[] = [
-      { key: "eyeLLeft", label: "左眼 · 左移范围", min: 0, max: 1, step: 0.05 },
-      { key: "eyeLRight", label: "左眼 · 右移范围", min: 0, max: 1, step: 0.05 },
-      { key: "eyeLUp", label: "左眼 · 上移范围", min: 0, max: 1, step: 0.05 },
-      { key: "eyeLDown", label: "左眼 · 下移范围", min: 0, max: 1, step: 0.05 },
+      { key: "eyeLLeft", label: "左眼 · 左移范围", min: 0, max: 2, step: 0.05 },
+      { key: "eyeLRight", label: "左眼 · 右移范围", min: 0, max: 2, step: 0.05 },
+      { key: "eyeLUp", label: "左眼 · 上移范围", min: 0, max: 2, step: 0.05 },
+      { key: "eyeLDown", label: "左眼 · 下移范围", min: 0, max: 2, step: 0.05 },
     ];
     const rightEyeDefs: ParamDef[] = [
-      { key: "eyeRLeft", label: "右眼 · 左移范围", min: 0, max: 1, step: 0.05 },
-      { key: "eyeRRight", label: "右眼 · 右移范围", min: 0, max: 1, step: 0.05 },
-      { key: "eyeRUp", label: "右眼 · 上移范围", min: 0, max: 1, step: 0.05 },
-      { key: "eyeRDown", label: "右眼 · 下移范围", min: 0, max: 1, step: 0.05 },
+      { key: "eyeRLeft", label: "右眼 · 左移范围", min: 0, max: 2, step: 0.05 },
+      { key: "eyeRRight", label: "右眼 · 右移范围", min: 0, max: 2, step: 0.05 },
+      { key: "eyeRUp", label: "右眼 · 上移范围", min: 0, max: 2, step: 0.05 },
+      { key: "eyeRDown", label: "右眼 · 下移范围", min: 0, max: 2, step: 0.05 },
     ];
 
     const addParamRow = (pd: ParamDef) => {
@@ -5649,8 +5649,8 @@ function toggleModelAdjustPanel() {
       p.appendChild(eyeTitle);
       for (const pd of defs) addParamRow(pd);
     };
-    addEyeSection("左眼 · 眼球移动范围（画面左侧那只眼；1 = 原始幅度，调小可防止瞳孔滑出眼眶）", leftEyeDefs);
-    addEyeSection("右眼 · 眼球移动范围（画面右侧那只眼；1 = 原始幅度，调小可防止瞳孔滑出眼眶）", rightEyeDefs);
+    addEyeSection("左眼 · 眼球移动范围（画面左侧那只眼；0 = 不动，1 = 原始幅度，最大 2.0 可放大）", leftEyeDefs);
+    addEyeSection("右眼 · 眼球移动范围（画面右侧那只眼；0 = 不动，1 = 原始幅度，最大 2.0 可放大）", rightEyeDefs);
 
     // 重置按钮
     const btns = document.createElement("div");

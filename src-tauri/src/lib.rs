@@ -15,6 +15,7 @@ mod secrets;
 mod feedback;
 mod shell;
 mod chatlog;
+mod filesearch;
 
 pub(crate) use chatlog::read_chat_history_all;
 mod plugins;
@@ -5821,11 +5822,13 @@ pub fn run() {
             locked_y: std::sync::Mutex::new(None),
             model_bounds: std::sync::Mutex::new((0, 0, 700, 700)),
         })
+        .manage(filesearch::new_state())
         .invoke_handler(tauri::generate_handler![
             trash_files, work_area_at, cursor_pos, hide_pet, set_topmost, is_topmost, show_pet,
             auto_hide_pet, auto_show_pet, is_pet_manually_hidden, foreground_fullscreen,
             quit_app, restart_app, debug_mark, debug_panic_test, debug_log_error, debug_log_warn, app_heartbeat, read_file_bytes, save_psd,
             export_text_to_desktop, pick_backup_folder, write_text_to_dir,
+            filesearch::search_files, filesearch::reveal_path,
             read_psd, list_models, read_model_manifest, read_builtin_psd,
             model_resource_path, delete_imported_model, set_audio_enabled,
             set_pet_target, set_pet_target_speed, set_pet_tracking, clear_pet_target,
@@ -5890,6 +5893,10 @@ pub fn run() {
             // 本地 bridge / MCP 服务随应用启动：dsh 通过 app_data_dir/bridge.json
             // 找到当前端口与 token，不需要用户先打开控制面板。
             let _ = panel::ensure_started(app.handle());
+
+            // 本地文件索引（类 Everything 的内置服务）：随应用启动在后台建索引并定时增量刷新。
+            // 只索引文件名/路径元数据，不读内容、不写磁盘、不联网。
+            filesearch::start_indexer(app.state::<filesearch::FileSearchState>().inner().clone());
 
             // 崩溃也要落日志：后端线程 panic 时日志里原本一个字都没有，
             // 只能靠"功能突然不工作"去猜。这里把 panic 内容和文件:行号写进 pet.log，

@@ -10,6 +10,7 @@ import { registerProgressFeature } from "../features/progress";
 import { registerShopFeature } from "../features/shop";
 import { registerSettingsFeature } from "../features/settings";
 import { registerTodoFeature } from "../features/todo";
+import { registerFileSearchFeature } from "../features/filesearch";
 
 export function registerFeatures(): void {
   // 先装结算，再启动待办调度器：initFeatures 按注册顺序执行
@@ -17,6 +18,7 @@ export function registerFeatures(): void {
   registerTodoFeature();
   registerShopFeature();
   registerSettingsFeature();
+  registerFileSearchFeature();
 
   // 三个面板共用同一个窗口，右键菜单只保留一个入口，避免菜单过长
   registerFeature({

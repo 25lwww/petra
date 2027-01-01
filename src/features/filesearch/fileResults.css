@@ -1,0 +1,113 @@
+/* 本地文件搜索候选面板 —— 继承 .pet-menu 的淡白玻璃底，仅补充列表与按钮 */
+.file-results {
+  z-index: 230;
+  width: 480px;
+  max-width: calc(100vw - 24px);
+  min-width: 0;
+  padding: 8px;
+  line-height: 1.35;
+}
+
+.file-results.hidden { display: none; }
+
+.fr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 6px 6px;
+}
+
+.fr-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 700;
+  color: #3a2a45;
+}
+
+.fr-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, .55);
+  box-shadow: inset 0 0 0 1px rgba(90, 60, 110, .12);
+  color: rgba(58, 42, 69, .6);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.fr-close:hover { background: rgba(255, 185, 210, .6); color: #4a2340; }
+
+.fr-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(56vh, 430px);
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.fr-list::-webkit-scrollbar { width: 6px; }
+.fr-list::-webkit-scrollbar-thumb { background: rgba(208, 106, 154, .32); border-radius: 99px; }
+
+.fr-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  min-height: 40px;
+}
+.fr-row:hover { background: rgba(255, 185, 210, .42); }
+
+.fr-main { flex: 1; min-width: 0; }
+
+.fr-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #3a2a45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fr-meta {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: rgba(58, 42, 69, .55);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fr-actions { flex: none; display: flex; gap: 6px; }
+
+.fr-btn {
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, .62);
+  box-shadow: inset 0 0 0 1px rgba(90, 60, 110, .14);
+  color: #3a2a45;
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .15s ease, box-shadow .15s ease;
+}
+.fr-btn:hover {
+  background: rgba(255, 185, 210, .62);
+  box-shadow: inset 0 0 0 1px rgba(208, 106, 154, .35);
+}
+.fr-btn.primary {
+  background: rgba(255, 185, 210, .72);
+  box-shadow: inset 0 0 0 1px rgba(208, 106, 154, .30);
+  color: #4a2340;
+  font-weight: 700;
+}
+.fr-btn.primary:hover { background: rgba(255, 185, 210, .95); }
