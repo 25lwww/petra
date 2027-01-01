@@ -4395,7 +4395,16 @@ async function applyPanelPatch(patch: Record<string, unknown>): Promise<void> {
   }
   if (changed.has("idleMode")) await applyIdleState();
   if (changed.has("fullscreen")) applyFullscreenNow?.();
-  if (changed.has("hairSway") && view instanceof Rigged2DView) view.setHairSway(settings.hairSway);
+  if (changed.has("hairSway") && view instanceof Rigged2DView) {
+    // 控制面板改的是全局默认幅度：同时清掉当前模型的逐模型覆盖，让这次改动立刻生效
+    view.setHairSway(settings.hairSway);
+    const mn = currentModel.name ?? "default";
+    if (settings.modelParams[mn] && "hairSway" in settings.modelParams[mn]) {
+      delete settings.modelParams[mn].hairSway;
+      saveSettingsRaw(settings);
+    }
+    view.setParam("hairSway", settings.hairSway);
+  }
   if (changed.has("audioEnabled")) {
     void invoke("set_audio_enabled", { enabled: settings.audioEnabled }).catch(() => {});
   }
@@ -5582,6 +5591,7 @@ function toggleModelAdjustPanel() {
       { key: "soft", label: "柔软度", min: 0, max: 5, step: 0.1 },
       { key: "fhAmp", label: "发丝幅度", min: 0, max: 5, step: 0.1 },
       { key: "fhSoft", label: "发丝柔软度", min: 0, max: 2, step: 0.05 },
+      { key: "hairSway", label: "头发飘动幅度", min: 0, max: 2, step: 0.05 },
       { key: "bust", label: "胸腔位置", min: 0, max: 5, step: 0.1 },
       { key: "bustY", label: "胸腔偏移", min: 0, max: 3, step: 0.1 },
       { key: "eyeEase", label: "眼睛平滑", min: 0.05, max: 1, step: 0.05 },

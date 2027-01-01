@@ -107,12 +107,12 @@ export class Rigged2DView implements PetView {
   // ---- 用户调节参数（覆盖计算值） ----
   private userParams: Partial<Record<string, number>> = {};
 
-  /** 头发飘动幅度倍率（全局设置 settings.hairSway，0~2，1=默认） */
-  private hairSway = 1;
+  /** 头发飘动幅度全局默认倍率（settings.hairSway，0~2，1=默认）；模型调节里的 hairSway 参数可逐模型覆盖 */
+  private globalHairSway = 1;
 
-  /** 设置头发飘动幅度倍率（控制面板「外观 → 头发」立即调用） */
+  /** 设置头发飘动幅度全局默认倍率（控制面板「外观 → 头发」/ 挂载时调用） */
   setHairSway(v: number) {
-    this.hairSway = clamp(Number.isFinite(Number(v)) ? Number(v) : 1, 0, 2);
+    this.globalHairSway = clamp(Number.isFinite(Number(v)) ? Number(v) : 1, 0, 2);
   }
 
   /**
@@ -503,8 +503,8 @@ export class Rigged2DView implements PetView {
       (o as any).eyeXR = eyeR.x;
       (o as any).eyeYR = eyeR.y;
     }
-    // 全局头发飘动幅度（0~2）
-    o.hairSway = this.hairSway;
+    // 头发飘动幅度（0~2）：模型调节里的 hairSway 参数优先，没有则用控制面板的全局默认值
+    o.hairSway = clamp(this.userParams.hairSway ?? this.globalHairSway, 0, 2);
 
     // 轴心调试：临时接管手臂角度，实时预览"绕轴旋转"（不动其它动画）
     if (this.armPreview) {
@@ -680,6 +680,7 @@ export class Rigged2DView implements PetView {
       mouthScale: 1, irisScale: 1,
       eyeLLeft: 1, eyeLRight: 1, eyeLUp: 1, eyeLDown: 1,
       eyeRLeft: 1, eyeRRight: 1, eyeRUp: 1, eyeRDown: 1,
+      hairSway: this.globalHairSway,
     };
     return defaults[key] ?? 0;
   }
@@ -701,7 +702,7 @@ export class Rigged2DView implements PetView {
 
   /** 获取所有可调参数的当前值 */
   getAdjustableParams(): Record<string, number> {
-    const keys = ["physAmp", "soft", "fhAmp", "fhSoft", "bust", "bustY", "eyeEase", "mouthEase", "mouthScale", "eyeScaleL", "eyeScaleR", "irisScale", "eyeLLeft", "eyeLRight", "eyeLUp", "eyeLDown", "eyeRLeft", "eyeRRight", "eyeRUp", "eyeRDown"];
+    const keys = ["physAmp", "soft", "fhAmp", "fhSoft", "bust", "bustY", "eyeEase", "mouthEase", "mouthScale", "eyeScaleL", "eyeScaleR", "irisScale", "eyeLLeft", "eyeLRight", "eyeLUp", "eyeLDown", "eyeRLeft", "eyeRRight", "eyeRUp", "eyeRDown", "hairSway"];
     const result: Record<string, number> = {};
     for (const k of keys) {
       result[k] = this.userParams[k] ?? this.getDefault(k);

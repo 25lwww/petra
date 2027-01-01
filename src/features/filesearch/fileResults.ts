@@ -4,6 +4,7 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "../../ui/Toast";
+import { centerGameWindow } from "../../games/window";
 import "./fileResults.css";
 
 export interface FileHit {
@@ -22,6 +23,21 @@ let listEl: HTMLElement | null = null;
 let titleEl: HTMLElement | null = null;
 let outsideHandler: ((e: PointerEvent) => void) | null = null;
 let keyHandler: ((e: KeyboardEvent) => void) | null = null;
+
+// 候选面板画在桌宠窗口里：弹窗时把主窗口临时移到当前显示器正中（这样面板就是屏幕居中、不会被挤到屏幕边缘看不全），
+// 关闭面板后把窗口挪回桌宠原来的位置。
+let restoreWindowPos: (() => void) | null = null;
+let centerToken = 0;
+let resultsVisible = false;
+
+function centerWindowForResults(): void {
+  if (restoreWindowPos) return;
+  const token = ++centerToken;
+  void centerGameWindow().then((restore) => {
+    if (resultsVisible && token === centerToken) restoreWindowPos = restore;
+    else restore();
+  });
+}
 
 function fmtSize(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "0 B";
@@ -50,8 +66,15 @@ function removeGlobalListeners(): void {
 }
 
 export function hideFileResults(): void {
+  resultsVisible = false;
+  centerToken++;
   removeGlobalListeners();
   root?.classList.add("hidden");
+  if (restoreWindowPos) {
+    const restore = restoreWindowPos;
+    restoreWindowPos = null;
+    restore();
+  }
 }
 
 function ensureRoot(): HTMLElement {
@@ -165,6 +188,8 @@ export function showFileResults(query: string, hits: FileHit[]): void {
       listEl.appendChild(row);
     }
   }
+  resultsVisible = true;
+  centerWindowForResults();
   placeCentered(el);
   removeGlobalListeners();
   outsideHandler = (e: PointerEvent) => {

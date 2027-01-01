@@ -1299,9 +1299,46 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+/// 延迟重新启动当前可执行文件：等当前进程完全退出（释放单实例互斥锁与窗口）后再拉起。
+///
+/// 不能直接用 `app.restart()`：它会在旧进程尚未退出时就启动新进程，新进程一启动就撞上
+/// `Petra.SingleInstance.Guard` 互斥锁（以及 `focus_existing_petra` 的旧窗口探测），被当成
+/// “第二次启动”立即退出 —— 表现就是点了「重启」和「退出」一样，软件不再起来。
+fn spawn_relaunch_after_exit() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let exe_str = exe.to_string_lossy().replace('"', "");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        // cmd 在后台 ping 两次（约 1~2 秒）等旧进程退出，再 start 新的 exe；与当前进程完全脱离
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.raw_arg(format!("/C ping -n 3 127.0.0.1 >nul & start \"\" \"{exe_str}\""));
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+        let _ = cmd.spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("sleep 1; \"{exe_str}\" >/dev/null 2>&1 &"))
+            .spawn();
+    }
+}
+
 #[tauri::command]
 fn restart_app(app: AppHandle) {
-    app.restart();
+    // 开发模式（cargo tauri dev）：前端资源由 vite dev server 托管、随 tauri cli 退出而结束，
+    // 重新拉起裸 exe 没有意义；直接重载页面即可。
+    if cfg!(debug_assertions) {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.eval("window.location.reload()");
+        }
+        return;
+    }
+    spawn_relaunch_after_exit();
+    app.exit(0);
 }
 
 pub(crate) fn sanitize_psd_name(name: &str) -> String {
@@ -5072,7 +5109,14 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 let _ = app.emit("open-control-panel", ());
             }
             "restart" => {
-                app.restart();
+                if cfg!(debug_assertions) {
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.eval("window.location.reload()");
+                    }
+                } else {
+                    spawn_relaunch_after_exit();
+                    app.exit(0);
+                }
             }
             "quit" => {
                 app.exit(0);
