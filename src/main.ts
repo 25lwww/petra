@@ -1135,8 +1135,6 @@ async function mountView() {
     for (const [k, v] of Object.entries(auto)) {
       (view as Rigged2DView).setAutoOption(k as any, v);
     }
-    // 全局头发飘动幅度（控制面板「外观 → 头发」）
-    (view as Rigged2DView).setHairSway(settings.hairSway);
   }
 }
 
@@ -4395,16 +4393,6 @@ async function applyPanelPatch(patch: Record<string, unknown>): Promise<void> {
   }
   if (changed.has("idleMode")) await applyIdleState();
   if (changed.has("fullscreen")) applyFullscreenNow?.();
-  if (changed.has("hairSway") && view instanceof Rigged2DView) {
-    // 控制面板改的是全局默认幅度：同时清掉当前模型的逐模型覆盖，让这次改动立刻生效
-    view.setHairSway(settings.hairSway);
-    const mn = currentModel.name ?? "default";
-    if (settings.modelParams[mn] && "hairSway" in settings.modelParams[mn]) {
-      delete settings.modelParams[mn].hairSway;
-      saveSettingsRaw(settings);
-    }
-    view.setParam("hairSway", settings.hairSway);
-  }
   if (changed.has("audioEnabled")) {
     void invoke("set_audio_enabled", { enabled: settings.audioEnabled }).catch(() => {});
   }

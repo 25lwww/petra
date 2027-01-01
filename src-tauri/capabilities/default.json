@@ -1,7 +1,10 @@
 {
   "identifier": "default",
   "description": "Capabilities for the Petra main window",
-  "windows": ["main"],
+  "windows": [
+    "main",
+    "file-results"
+  ],
   "permissions": [
     "core:default",
     "core:window:default",

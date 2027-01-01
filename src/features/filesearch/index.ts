@@ -3,20 +3,12 @@
  *
  * 隐私约束：
  *  - 索引只在本地内存（文件名/路径元数据，不读内容、不写盘、不联网）；
- *  - 返回给模型的内容只有状态与数量，不含具体路径/文件名；候选列表只在桌宠窗口给用户看；
+ *  - 返回给模型的内容只有状态与数量，不含具体路径/文件名；候选列表在独立的屏幕居中弹窗里给用户看；
  *  - 用户点「打开」/「定位」后才对所选文件执行系统操作。
  */
 import { invoke } from "@tauri-apps/api/core";
 import { registerFeature, type ToolHandler, type ToolSpecLike } from "../../app/featureRegistry";
-import { hideFileResults, showFileResults, type FileHit } from "./fileResults";
-
-interface SearchResponse {
-  ready: boolean;
-  indexing: boolean;
-  total: number;
-  truncated: boolean;
-  hits: FileHit[];
-}
+import type { FileHit, FileSearchResponse } from "./types";
 
 export const fileSearchToolDefs: unknown[] = [
   {
@@ -50,9 +42,9 @@ const findFiles: ToolHandler = async (args) => {
   const query = String(args.query ?? "").trim();
   if (!query) return "缺少要查找的文件名关键词（query）。";
   const limit = Math.min(30, Math.max(1, Math.round(Number(args.limit) || 12)));
-  let res: SearchResponse;
+  let res: FileSearchResponse;
   try {
-    res = await invoke<SearchResponse>("search_files", { query, limit });
+    res = await invoke<FileSearchResponse>("search_files", { query, limit });
   } catch (e) {
     return `本地文件搜索服务调用失败：${e instanceof Error ? e.message : String(e)}。请如实告诉用户搜索服务不可用。`;
   }
@@ -60,13 +52,20 @@ const findFiles: ToolHandler = async (args) => {
     return "本地文件索引还在建立中，请告诉用户稍等几秒再问一次。";
   }
   if (!res.hits.length) {
-    hideFileResults();
+    // 没有结果：关掉之前的候选窗（如果有），不弹新窗口，直接文字回复
+    void invoke("hide_file_results_window").catch(() => {});
     return `没有找到文件名包含「${query}」的文件（已索引 ${res.total} 个文件）。请直接用一句话告诉用户没找到，不要编造路径或结果。`;
   }
-  showFileResults(query, res.hits);
+  const hits: FileHit[] = res.hits;
+  try {
+    // 独立弹窗：位于电脑屏幕正中，不移动桌宠主窗口
+    await invoke("show_file_results", { query, hits });
+  } catch (e) {
+    return `已找到 ${hits.length} 个候选，但无法弹出候选窗口：${e instanceof Error ? e.message : String(e)}。请告诉用户打开了文件搜索但窗口创建失败。`;
+  }
   return (
-    `已在本机找到 ${res.hits.length} 个候选文件，并在桌宠窗口弹出候选列表（列表只在本机显示给用户）。` +
-    `请用一句简短的话告诉用户找到了 ${res.hits.length} 个，可以在候选列表点「打开」或「定位」。` +
+    `已在本机找到 ${hits.length} 个候选文件，并在屏幕中央弹出候选列表（列表只在本机显示给用户）。` +
+    `请用一句简短的话告诉用户找到了 ${hits.length} 个，可以在候选列表点「打开」或「定位」。` +
     "不要在回复里输出具体文件路径或文件名。"
   );
 };

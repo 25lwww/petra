@@ -107,14 +107,6 @@ export class Rigged2DView implements PetView {
   // ---- 用户调节参数（覆盖计算值） ----
   private userParams: Partial<Record<string, number>> = {};
 
-  /** 头发飘动幅度全局默认倍率（settings.hairSway，0~2，1=默认）；模型调节里的 hairSway 参数可逐模型覆盖 */
-  private globalHairSway = 1;
-
-  /** 设置头发飘动幅度全局默认倍率（控制面板「外观 → 头发」/ 挂载时调用） */
-  setHairSway(v: number) {
-    this.globalHairSway = clamp(Number.isFinite(Number(v)) ? Number(v) : 1, 0, 2);
-  }
-
   /**
    * 轴心调试预览：非 null 时用这里的角度驱动左右手（见 HandAxisPicker）。
    * 设为 null 恢复正常动画。
@@ -503,8 +495,8 @@ export class Rigged2DView implements PetView {
       (o as any).eyeXR = eyeR.x;
       (o as any).eyeYR = eyeR.y;
     }
-    // 头发飘动幅度（0~2）：模型调节里的 hairSway 参数优先，没有则用控制面板的全局默认值
-    o.hairSway = clamp(this.userParams.hairSway ?? this.globalHairSway, 0, 2);
+    // 头发飘动幅度（0~2）：模型调节（高级参数）里的 hairSway，默认 1 = 原始幅度
+    o.hairSway = clamp(this.userParams.hairSway ?? 1, 0, 2);
 
     // 轴心调试：临时接管手臂角度，实时预览"绕轴旋转"（不动其它动画）
     if (this.armPreview) {
@@ -680,7 +672,7 @@ export class Rigged2DView implements PetView {
       mouthScale: 1, irisScale: 1,
       eyeLLeft: 1, eyeLRight: 1, eyeLUp: 1, eyeLDown: 1,
       eyeRLeft: 1, eyeRRight: 1, eyeRUp: 1, eyeRDown: 1,
-      hairSway: this.globalHairSway,
+      hairSway: 1,
     };
     return defaults[key] ?? 0;
   }

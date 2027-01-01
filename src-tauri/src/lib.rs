@@ -5867,12 +5867,14 @@ pub fn run() {
             model_bounds: std::sync::Mutex::new((0, 0, 700, 700)),
         })
         .manage(filesearch::new_state())
+        .manage(filesearch::FileResultsStore::default())
         .invoke_handler(tauri::generate_handler![
             trash_files, work_area_at, cursor_pos, hide_pet, set_topmost, is_topmost, show_pet,
             auto_hide_pet, auto_show_pet, is_pet_manually_hidden, foreground_fullscreen,
             quit_app, restart_app, debug_mark, debug_panic_test, debug_log_error, debug_log_warn, app_heartbeat, read_file_bytes, save_psd,
             export_text_to_desktop, pick_backup_folder, write_text_to_dir,
             filesearch::search_files, filesearch::reveal_path,
+            filesearch::show_file_results, filesearch::get_file_results, filesearch::hide_file_results_window,
             read_psd, list_models, read_model_manifest, read_builtin_psd,
             model_resource_path, delete_imported_model, set_audio_enabled,
             set_pet_target, set_pet_target_speed, set_pet_tracking, clear_pet_target,

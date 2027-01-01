@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Petra · 文件搜索</title>
+  </head>
+  <body>
+    <div id="file-results" class="pet-menu file-results">
+      <div class="fr-head">
+        <div class="fr-title" id="fr-title">📄 查找文件</div>
+        <button class="fr-close" id="fr-close" type="button" title="关闭" aria-label="关闭文件候选列表">×</button>
+      </div>
+      <div class="fr-list" id="fr-list"></div>
+      <div class="fr-error" id="fr-error"></div>
+    </div>
+    <script type="module" src="/src/fileResultsWindow.ts"></script>
+  </body>
+</html>

@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { defineConfig } from "vite";
 
 export default defineConfig({
@@ -37,6 +38,13 @@ export default defineConfig({
     sourcemap: process.env.PETRA_SOURCEMAP === "1",
     commonjsOptions: {
       include: [/node_modules/, /vendor[\\/]anime2dr/],
+    },
+    // 多页面入口：index.html = 桌宠主窗口；file-results.html = 屏幕居中的文件搜索候选弹窗（独立窗口）
+    rollupOptions: {
+      input: {
+        main: resolve(process.cwd(), "index.html"),
+        "file-results": resolve(process.cwd(), "file-results.html"),
+      },
     },
   },
 });

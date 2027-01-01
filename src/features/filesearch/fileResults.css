@@ -1,16 +1,28 @@
-/* 本地文件搜索候选面板 —— 继承 .pet-menu 的淡白玻璃底，仅补充列表与按钮 */
-.file-results {
-  z-index: 230;
-  width: 480px;
-  max-width: calc(100vw - 24px);
-  min-width: 0;
-  padding: 8px;
-  line-height: 1.35;
+/* 文件搜索候选弹窗（独立透明窗口，屏幕居中）—— 沿用 .pet-menu 的淡白玻璃底 */
+html,
+body {
+  background: transparent;
 }
 
-.file-results.hidden { display: none; }
+#file-results.file-results {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  width: auto;
+  max-width: none;
+  min-width: 0;
+  height: auto;
+  max-height: none;
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  border-radius: 14px;
+  line-height: 1.35;
+  overflow: hidden;
+}
 
 .fr-head {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -23,7 +35,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 700;
   color: #3a2a45;
 }
@@ -45,10 +57,11 @@
 .fr-close:hover { background: rgba(255, 185, 210, .6); color: #4a2340; }
 
 .fr-list {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: min(68vh, 520px);
   overflow-y: auto;
   padding-right: 2px;
 }
@@ -56,12 +69,13 @@
 .fr-list::-webkit-scrollbar-thumb { background: rgba(208, 106, 154, .32); border-radius: 99px; }
 
 .fr-row {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 7px 8px;
   border-radius: 8px;
-  min-height: 40px;
+  min-height: 44px;
 }
 .fr-row:hover { background: rgba(255, 185, 210, .42); }
 
@@ -111,3 +125,14 @@
   font-weight: 700;
 }
 .fr-btn.primary:hover { background: rgba(255, 185, 210, .95); }
+
+.fr-error {
+  flex: none;
+  padding: 2px 6px 0;
+  color: #c94a4a;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fr-error:empty { display: none; }

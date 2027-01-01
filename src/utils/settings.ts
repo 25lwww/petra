@@ -219,8 +219,6 @@ export interface Settings {
   activity: ActivityLevel;
   mouseTrack: boolean;
   idleMode: boolean;
-  /** 头发飘动幅度倍率（0=不飘，1=默认，2=两倍）；控制面板「外观 → 头发」里设置，改完立即生效 */
-  hairSway: number;
   /** 全屏应用（游戏/视频）时的行为；在控制面板「外观 → 行为」里设置，改完立即生效 */
   fullscreen: {
     /** 全屏应用时自动隐藏桌宠 */
@@ -409,7 +407,6 @@ const DEFAULTS: Settings = {
   mouseTrack: false,
   idleMode: false,
   fullscreen: { autoHide: true, dndOnlySound: true, reduceResources: true },
-  hairSway: 1,
   modelScale: 1,
   modelScales: {},
   weatherCity: "",
@@ -626,7 +623,6 @@ export function loadSettings(): Settings {
     s.gameSoundVolume = Math.max(0, Math.min(1, Number.isFinite(Number(s.gameSoundVolume)) ? Number(s.gameSoundVolume) : DEFAULTS.gameSoundVolume));
     s.gameMusic = s.gameMusic !== false;
     s.gameMusicVolume = Math.max(0, Math.min(1, Number.isFinite(Number(s.gameMusicVolume)) ? Number(s.gameMusicVolume) : DEFAULTS.gameMusicVolume));
-    s.hairSway = Math.max(0, Math.min(2, Number.isFinite(Number(s.hairSway)) ? Number(s.hairSway) : DEFAULTS.hairSway));
     // 禁止目录：存档可能被手改坏，这里兜一层类型
     s.fileDenyPaths = Array.isArray(s.fileDenyPaths)
       ? s.fileDenyPaths.filter((p): p is string => typeof p === "string" && p.trim() !== "")

@@ -9,7 +9,7 @@
 //! - 搜索只在用户明确让桌宠「找文件」时由工具触发，结果仅在本机弹窗展示给用户；
 //!   返回给模型的内容只有数量/状态，不包含具体路径，避免把文件名泄露给远端 API。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
@@ -19,7 +19,7 @@ const RESCAN_EVERY: Duration = Duration::from_secs(300);
 const FLUSH_EVERY: usize = 4096;
 const MAX_QUERY_CHARS: usize = 120;
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct FileHit {
     pub path: String,
     pub name: String,
@@ -524,6 +524,98 @@ pub fn search_files(state: tauri::State<'_, FileSearchState>, query: String, lim
         total: idx.entries.len(),
         truncated: idx.truncated,
         hits,
+    }
+}
+
+/// 文件候选弹窗的数据（主窗口 → Rust 保存 → 独立弹窗读取/监听）
+#[derive(Clone, Serialize, Deserialize)]
+pub struct FileResultsPayload {
+    pub query: String,
+    pub hits: Vec<FileHit>,
+}
+
+/// 最近一次搜索结果（供独立弹窗加载时拉取，避免事件先于监听注册丢失）
+#[derive(Default)]
+pub struct FileResultsStore(pub Mutex<Option<FileResultsPayload>>);
+
+const POPUP_W: f64 = 520.0;
+
+fn popup_height(rows: usize) -> f64 {
+    // 头部 + 每行 56px + 上下留白；限制在 160~620 之间
+    (80.0 + rows.min(10) as f64 * 56.0).clamp(160.0, 620.0)
+}
+
+/// 把弹窗窗口放到主显示器正中（物理像素），与桌宠主窗口的位置完全无关。
+fn place_popup_centered(app: &tauri::AppHandle, win: &tauri::WebviewWindow, height: f64) {
+    use tauri::{LogicalSize, Manager, PhysicalPosition};
+    let _ = win.set_size(LogicalSize::new(POPUP_W, height));
+    let monitor = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.available_monitors().ok().and_then(|m| m.into_iter().next()));
+    let Some(mon) = monitor else { return };
+    let sf = win.scale_factor().unwrap_or(1.0);
+    let w = (POPUP_W * sf).round() as i32;
+    let h = (height * sf).round() as i32;
+    let x = mon.position().x + ((mon.size().width as i32 - w) / 2).max(0);
+    let y = mon.position().y + ((mon.size().height as i32 - h) / 2).max(0);
+    let _ = win.set_position(PhysicalPosition::new(x, y));
+}
+
+/// 在屏幕中央弹出文件候选窗口（独立小窗；不移动桌宠主窗口）。已存在则复用并刷新数据。
+#[tauri::command]
+pub fn show_file_results(
+    app: tauri::AppHandle,
+    store: tauri::State<'_, FileResultsStore>,
+    query: String,
+    hits: Vec<FileHit>,
+) -> Result<(), String> {
+    use tauri::{Emitter, Manager};
+    let payload = FileResultsPayload { query, hits };
+    let rows = payload.hits.len();
+    let height = popup_height(rows);
+    if let Ok(mut slot) = store.0.lock() {
+        *slot = Some(payload.clone());
+    }
+    let win = match app.get_webview_window("file-results") {
+        Some(w) => w,
+        None => tauri::WebviewWindowBuilder::new(
+            &app,
+            "file-results",
+            tauri::WebviewUrl::App("file-results.html".into()),
+        )
+        .title("Petra · 文件搜索")
+        .inner_size(POPUP_W, height)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .visible(false)
+        .shadow(false)
+        .build()
+        .map_err(|e| format!("无法创建文件搜索窗口：{e}"))?,
+    };
+    place_popup_centered(&app, &win, height);
+    let _ = win.emit("file-results:data", payload);
+    let _ = win.show();
+    let _ = win.set_focus();
+    Ok(())
+}
+
+/// 弹窗页面加载时拉取最近一次数据（没有数据返回 None）
+#[tauri::command]
+pub fn get_file_results(store: tauri::State<'_, FileResultsStore>) -> Option<FileResultsPayload> {
+    store.0.lock().ok().and_then(|slot| slot.clone())
+}
+
+/// 关闭（隐藏）文件候选弹窗；不影响桌宠主窗口
+#[tauri::command]
+pub fn hide_file_results_window(app: tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("file-results") {
+        let _ = w.hide();
     }
 }
 
