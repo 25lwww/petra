@@ -5586,12 +5586,19 @@ function toggleModelAdjustPanel() {
       { key: "mouthScale", label: "嘴巴缩放", min: 0.3, max: 2, step: 0.05 },
       { key: "irisScale", label: "瞳孔缩放", min: 0.3, max: 2, step: 0.05 },
     ];
-    // 眼球移动范围：按方向限制最终视线偏移（1 = 不额外限制）。PSD 虹膜可动余量小时调低，防止瞳孔滑出眼眶。
-    const eyeParamDefs: ParamDef[] = [
-      { key: "eyeLimitLeft", label: "眼球左移范围", min: 0, max: 1, step: 0.05 },
-      { key: "eyeLimitRight", label: "眼球右移范围", min: 0, max: 1, step: 0.05 },
-      { key: "eyeLimitUp", label: "眼球上移范围", min: 0, max: 1, step: 0.05 },
-      { key: "eyeLimitDown", label: "眼球下移范围", min: 0, max: 1, step: 0.05 },
+    // 眼球移动范围：左/右眼分别按方向限制最终视线偏移（1 = 不额外限制）。
+    // 两只眼的虹膜可移动余量可能不同，分开调才能解决"一只眼像翻白眼"的问题。
+    const leftEyeDefs: ParamDef[] = [
+      { key: "eyeLLeft", label: "左眼 · 左移范围", min: 0, max: 1, step: 0.05 },
+      { key: "eyeLRight", label: "左眼 · 右移范围", min: 0, max: 1, step: 0.05 },
+      { key: "eyeLUp", label: "左眼 · 上移范围", min: 0, max: 1, step: 0.05 },
+      { key: "eyeLDown", label: "左眼 · 下移范围", min: 0, max: 1, step: 0.05 },
+    ];
+    const rightEyeDefs: ParamDef[] = [
+      { key: "eyeRLeft", label: "右眼 · 左移范围", min: 0, max: 1, step: 0.05 },
+      { key: "eyeRRight", label: "右眼 · 右移范围", min: 0, max: 1, step: 0.05 },
+      { key: "eyeRUp", label: "右眼 · 上移范围", min: 0, max: 1, step: 0.05 },
+      { key: "eyeRDown", label: "右眼 · 下移范围", min: 0, max: 1, step: 0.05 },
     ];
 
     const addParamRow = (pd: ParamDef) => {
@@ -5634,12 +5641,16 @@ function toggleModelAdjustPanel() {
 
     for (const pd of paramDefs) addParamRow(pd);
 
-    const eyeTitle = document.createElement("div");
-    eyeTitle.className = "mp-hint";
-    eyeTitle.style.fontWeight = "600";
-    eyeTitle.textContent = "眼球移动范围（1 = 原始幅度，调小可防止瞳孔滑出眼眶）";
-    p.appendChild(eyeTitle);
-    for (const pd of eyeParamDefs) addParamRow(pd);
+    const addEyeSection = (titleText: string, defs: ParamDef[]) => {
+      const eyeTitle = document.createElement("div");
+      eyeTitle.className = "mp-hint";
+      eyeTitle.style.fontWeight = "600";
+      eyeTitle.textContent = titleText;
+      p.appendChild(eyeTitle);
+      for (const pd of defs) addParamRow(pd);
+    };
+    addEyeSection("左眼 · 眼球移动范围（画面左侧那只眼；1 = 原始幅度，调小可防止瞳孔滑出眼眶）", leftEyeDefs);
+    addEyeSection("右眼 · 眼球移动范围（画面右侧那只眼；1 = 原始幅度，调小可防止瞳孔滑出眼眶）", rightEyeDefs);
 
     // 重置按钮
     const btns = document.createElement("div");
@@ -5652,7 +5663,7 @@ function toggleModelAdjustPanel() {
       delete settings.modelAuto[modelName];
       saveSettings(settings);
       // 恢复默认值
-      for (const pd of [...paramDefs, ...eyeParamDefs]) {
+      for (const pd of [...paramDefs, ...leftEyeDefs, ...rightEyeDefs]) {
         rigView.setParam(pd.key, rigView.getDefault(pd.key));
       }
       for (const opt of autoOptions) {

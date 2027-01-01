@@ -6,6 +6,12 @@ import { clamp } from "../../utils/math";
 import { clampEyeOffset } from "../../utils/eyeLimits";
 import { getActivityFactor, getActivityLevel } from "../../utils/settings";
 
+// 眼球移动范围调节键（按左/右眼 × 上/下/左/右 共 8 个）：只给限位逻辑用，不写入运行时驱动
+const EYE_RANGE_KEYS = new Set([
+  "eyeLLeft", "eyeLRight", "eyeLUp", "eyeLDown",
+  "eyeRLeft", "eyeRRight", "eyeRUp", "eyeRDown",
+]);
+
 // ---- 音乐情绪类型 ----
 type MusicMood = "calm" | "normal" | "energetic";
 
@@ -460,24 +466,34 @@ export class Rigged2DView implements PetView {
 
     // ---- 应用用户调节参数 ----
     for (const k in this.userParams) {
-      // eyeLimit* 是视线限位参数，不是运行时驱动键，下面单独处理
-      if (k.startsWith("eyeLimit")) continue;
+      // 眼球限位参数（新 8 个 + 旧版 eyeLimit*）不是运行时驱动键，下面单独处理
+      if (k.startsWith("eyeLimit") || EYE_RANGE_KEYS.has(k)) continue;
       const v = this.userParams[k];
       if (v !== undefined) (o as any)[k] = v;
     }
 
-    // ---- 眼球移动范围限制（按方向，0~1，1 = 保持原幅度） ----
-    // 有的 PSD 虹膜层可移动余量很小，视线跟随鼠标时瞳孔会滑出眼眶（看起来像一只眼翻白）。
-    // 这里对最终驱动值（已含动作/表情/用户覆盖）按方向再做一次钳制：正 X = 向右，正 Y = 向下。
+    // ---- 眼球移动范围限制（左/右眼各自按方向，0~1，1 = 保持原幅度） ----
+    // 两只眼的虹膜层可移动余量可能不同（一侧容易滑出眼眶、看起来像翻白眼），所以分眼设置。
+    // 这里对最终驱动值（已含动作/表情/用户覆盖）按方向钳制：正 X = 向右，正 Y = 向下。
     {
-      const limited = clampEyeOffset((o as any).eyeX ?? 0, (o as any).eyeY ?? 0, {
-        left: this.userParams.eyeLimitLeft,
-        right: this.userParams.eyeLimitRight,
-        up: this.userParams.eyeLimitUp,
-        down: this.userParams.eyeLimitDown,
+      const rawEyeX = (o as any).eyeX ?? 0;
+      const rawEyeY = (o as any).eyeY ?? 0;
+      const eyeL = clampEyeOffset(rawEyeX, rawEyeY, {
+        left: this.userParams.eyeLLeft,
+        right: this.userParams.eyeLRight,
+        up: this.userParams.eyeLUp,
+        down: this.userParams.eyeLDown,
       });
-      (o as any).eyeX = limited.x;
-      (o as any).eyeY = limited.y;
+      const eyeR = clampEyeOffset(rawEyeX, rawEyeY, {
+        left: this.userParams.eyeRLeft,
+        right: this.userParams.eyeRRight,
+        up: this.userParams.eyeRUp,
+        down: this.userParams.eyeRDown,
+      });
+      (o as any).eyeXL = eyeL.x;
+      (o as any).eyeYL = eyeL.y;
+      (o as any).eyeXR = eyeR.x;
+      (o as any).eyeYR = eyeR.y;
     }
 
     // 轴心调试：临时接管手臂角度，实时预览"绕轴旋转"（不动其它动画）
@@ -652,7 +668,8 @@ export class Rigged2DView implements PetView {
       physAmp: 2, soft: 2, fhAmp: 2, fhSoft: 0.4,
       bust: 2.5, bustY: 1, eyeEase: 0.3, mouthEase: 0.45,
       mouthScale: 1, irisScale: 1,
-      eyeLimitLeft: 1, eyeLimitRight: 1, eyeLimitUp: 1, eyeLimitDown: 1,
+      eyeLLeft: 1, eyeLRight: 1, eyeLUp: 1, eyeLDown: 1,
+      eyeRLeft: 1, eyeRRight: 1, eyeRUp: 1, eyeRDown: 1,
     };
     return defaults[key] ?? 0;
   }
@@ -674,7 +691,7 @@ export class Rigged2DView implements PetView {
 
   /** 获取所有可调参数的当前值 */
   getAdjustableParams(): Record<string, number> {
-    const keys = ["physAmp", "soft", "fhAmp", "fhSoft", "bust", "bustY", "eyeEase", "mouthEase", "mouthScale", "eyeScaleL", "eyeScaleR", "irisScale", "eyeLimitLeft", "eyeLimitRight", "eyeLimitUp", "eyeLimitDown"];
+    const keys = ["physAmp", "soft", "fhAmp", "fhSoft", "bust", "bustY", "eyeEase", "mouthEase", "mouthScale", "eyeScaleL", "eyeScaleR", "irisScale", "eyeLLeft", "eyeLRight", "eyeLUp", "eyeLDown", "eyeRLeft", "eyeRRight", "eyeRUp", "eyeRDown"];
     const result: Record<string, number> = {};
     for (const k of keys) {
       result[k] = this.userParams[k] ?? this.getDefault(k);

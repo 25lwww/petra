@@ -41,6 +41,11 @@ export interface RigParams {
   eyeOpenR: number;
   eyeX: number;
   eyeY: number;
+  /** 左右眼各自的视线位移（由 Rigged2DView 按方向限位后算出；未提供时退回 eyeX/eyeY） */
+  eyeXL: number;
+  eyeXR: number;
+  eyeYL: number;
+  eyeYR: number;
   brow: number;
   browAngL: number;
   browAngR: number;
@@ -76,6 +81,7 @@ export interface RigParams {
 
 const DEFAULTS: RigParams = {
   angleX: 0, angleY: 0, angleZ: 0, eyeOpenL: 1, eyeOpenR: 1, eyeX: 0, eyeY: 0,
+  eyeXL: 0, eyeXR: 0, eyeYL: 0, eyeYR: 0,
   brow: 0, browAngL: 0, browAngR: 0, browAngSym: 0, mouthOpen: 0, mouthForm: 0,
   mouthCY: 0, mouthCAng: 0, mouthScale: 1, eyeCY: 0, eyeCAng: 0,
   eyeScaleL: 1, eyeScaleR: 1, body: 0, bodySwing: 0, armY: 0, armPos: 0, armL: 0, armR: 0, bust: 2.5, bustY: 1,
@@ -720,7 +726,10 @@ export class PsdRuntime {
         if (bn === "irides") {
           const isc = e.irisScale;
           x = EA.icx + (x - EA.icx) * isc; y = EA.icy + (y - EA.icy) * isc;
-          x += e.eyeX * 11 * this.FS; y += e.eyeY * 6 * this.FS;
+          // 左/右眼各自使用限位后的视线位移（eyeXL/XR/YL/YR），没有时退回共享值
+          const dx = eyeSide === "L" ? e.eyeXL : eyeSide === "R" ? e.eyeXR : e.eyeX;
+          const dy = eyeSide === "L" ? e.eyeYL : eyeSide === "R" ? e.eyeYR : e.eyeY;
+          x += (dx ?? e.eyeX) * 11 * this.FS; y += (dy ?? e.eyeY) * 6 * this.FS;
           const tl = smooth((0.32 - vOpen) / 0.32);
           y = EA.closeY + (y - EA.closeY) * (1 - 0.8 * tl);
         } else {
