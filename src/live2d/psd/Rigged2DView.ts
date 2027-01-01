@@ -3,6 +3,7 @@ import type { EmotionExpression, PetDriver, PetView } from "../PetDriver";
 import { PsdRuntime, type RigParams } from "./PsdRuntime";
 import { findAction, sampleAction, pickPoolAction, type ActionDef } from "../actions";
 import { clamp } from "../../utils/math";
+import { clampEyeOffset } from "../../utils/eyeLimits";
 import { getActivityFactor, getActivityLevel } from "../../utils/settings";
 
 // ---- 音乐情绪类型 ----
@@ -459,8 +460,24 @@ export class Rigged2DView implements PetView {
 
     // ---- 应用用户调节参数 ----
     for (const k in this.userParams) {
+      // eyeLimit* 是视线限位参数，不是运行时驱动键，下面单独处理
+      if (k.startsWith("eyeLimit")) continue;
       const v = this.userParams[k];
       if (v !== undefined) (o as any)[k] = v;
+    }
+
+    // ---- 眼球移动范围限制（按方向，0~1，1 = 保持原幅度） ----
+    // 有的 PSD 虹膜层可移动余量很小，视线跟随鼠标时瞳孔会滑出眼眶（看起来像一只眼翻白）。
+    // 这里对最终驱动值（已含动作/表情/用户覆盖）按方向再做一次钳制：正 X = 向右，正 Y = 向下。
+    {
+      const limited = clampEyeOffset((o as any).eyeX ?? 0, (o as any).eyeY ?? 0, {
+        left: this.userParams.eyeLimitLeft,
+        right: this.userParams.eyeLimitRight,
+        up: this.userParams.eyeLimitUp,
+        down: this.userParams.eyeLimitDown,
+      });
+      (o as any).eyeX = limited.x;
+      (o as any).eyeY = limited.y;
     }
 
     // 轴心调试：临时接管手臂角度，实时预览"绕轴旋转"（不动其它动画）
@@ -635,6 +652,7 @@ export class Rigged2DView implements PetView {
       physAmp: 2, soft: 2, fhAmp: 2, fhSoft: 0.4,
       bust: 2.5, bustY: 1, eyeEase: 0.3, mouthEase: 0.45,
       mouthScale: 1, irisScale: 1,
+      eyeLimitLeft: 1, eyeLimitRight: 1, eyeLimitUp: 1, eyeLimitDown: 1,
     };
     return defaults[key] ?? 0;
   }
@@ -656,7 +674,7 @@ export class Rigged2DView implements PetView {
 
   /** 获取所有可调参数的当前值 */
   getAdjustableParams(): Record<string, number> {
-    const keys = ["physAmp", "soft", "fhAmp", "fhSoft", "bust", "bustY", "eyeEase", "mouthEase", "mouthScale", "eyeScaleL", "eyeScaleR", "irisScale"];
+    const keys = ["physAmp", "soft", "fhAmp", "fhSoft", "bust", "bustY", "eyeEase", "mouthEase", "mouthScale", "eyeScaleL", "eyeScaleR", "irisScale", "eyeLimitLeft", "eyeLimitRight", "eyeLimitUp", "eyeLimitDown"];
     const result: Record<string, number> = {};
     for (const k of keys) {
       result[k] = this.userParams[k] ?? this.getDefault(k);

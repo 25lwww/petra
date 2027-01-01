@@ -5573,7 +5573,8 @@ function toggleModelAdjustPanel() {
     paramTitle.style.fontWeight = "600";
     p.appendChild(paramTitle);
 
-    const paramDefs: Array<{ key: string; label: string; min: number; max: number; step: number }> = [
+    type ParamDef = { key: string; label: string; min: number; max: number; step: number };
+    const paramDefs: ParamDef[] = [
       { key: "physAmp", label: "物理幅度", min: 0, max: 5, step: 0.1 },
       { key: "soft", label: "柔软度", min: 0, max: 5, step: 0.1 },
       { key: "fhAmp", label: "发丝幅度", min: 0, max: 5, step: 0.1 },
@@ -5583,11 +5584,17 @@ function toggleModelAdjustPanel() {
       { key: "eyeEase", label: "眼睛平滑", min: 0.05, max: 1, step: 0.05 },
       { key: "mouthEase", label: "嘴型平滑", min: 0.05, max: 1, step: 0.05 },
       { key: "mouthScale", label: "嘴巴缩放", min: 0.3, max: 2, step: 0.05 },
-
       { key: "irisScale", label: "瞳孔缩放", min: 0.3, max: 2, step: 0.05 },
     ];
+    // 眼球移动范围：按方向限制最终视线偏移（1 = 不额外限制）。PSD 虹膜可动余量小时调低，防止瞳孔滑出眼眶。
+    const eyeParamDefs: ParamDef[] = [
+      { key: "eyeLimitLeft", label: "眼球左移范围", min: 0, max: 1, step: 0.05 },
+      { key: "eyeLimitRight", label: "眼球右移范围", min: 0, max: 1, step: 0.05 },
+      { key: "eyeLimitUp", label: "眼球上移范围", min: 0, max: 1, step: 0.05 },
+      { key: "eyeLimitDown", label: "眼球下移范围", min: 0, max: 1, step: 0.05 },
+    ];
 
-    for (const pd of paramDefs) {
+    const addParamRow = (pd: ParamDef) => {
       const row = document.createElement("div");
       row.className = "mp-item";
       row.style.flexDirection = "column";
@@ -5611,6 +5618,7 @@ function toggleModelAdjustPanel() {
       slider.step = String(pd.step);
       slider.value = String(currentVal);
       slider.className = "as-slider";
+      slider.title = pd.label;
       slider.addEventListener("input", () => {
         const v = parseFloat(slider.value);
         valSpan.textContent = v.toFixed(2);
@@ -5622,7 +5630,16 @@ function toggleModelAdjustPanel() {
 
       row.append(header, slider);
       p.appendChild(row);
-    }
+    };
+
+    for (const pd of paramDefs) addParamRow(pd);
+
+    const eyeTitle = document.createElement("div");
+    eyeTitle.className = "mp-hint";
+    eyeTitle.style.fontWeight = "600";
+    eyeTitle.textContent = "眼球移动范围（1 = 原始幅度，调小可防止瞳孔滑出眼眶）";
+    p.appendChild(eyeTitle);
+    for (const pd of eyeParamDefs) addParamRow(pd);
 
     // 重置按钮
     const btns = document.createElement("div");
@@ -5635,7 +5652,7 @@ function toggleModelAdjustPanel() {
       delete settings.modelAuto[modelName];
       saveSettings(settings);
       // 恢复默认值
-      for (const pd of paramDefs) {
+      for (const pd of [...paramDefs, ...eyeParamDefs]) {
         rigView.setParam(pd.key, rigView.getDefault(pd.key));
       }
       for (const opt of autoOptions) {

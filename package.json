@@ -1,7 +1,7 @@
 {
   "name": "petra",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.4.1",
   "type": "module",
   "scripts": {
     "test:chat-history": "tsc src/assistant/ChatHistory.ts --rootDir src --outDir tests/build --module commonjs --target ES2020 --skipLibCheck --moduleResolution node && node tests/chat-history.test.js",
@@ -46,6 +46,7 @@
     "test:minesweeper": "tsc src/games/minesweeper/logic.ts --rootDir src --outDir tests/build --module commonjs --target ES2020 --skipLibCheck --moduleResolution node && node tests/minesweeper.test.js",
     "test:gomoku": "tsc src/games/gomoku/logic.ts --rootDir src --outDir tests/build --module commonjs --target ES2020 --skipLibCheck --moduleResolution node && node tests/gomoku.test.js",
     "test:visibility": "tsc src/utils/fullscreenGate.ts --rootDir src --outDir tests/build --module commonjs --target ES2020 --skipLibCheck --moduleResolution node && node tests/fullscreen-gate.test.js",
+    "test:eye-limits": "tsc src/utils/eyeLimits.ts --rootDir src --outDir tests/build --module commonjs --target ES2020 --skipLibCheck --moduleResolution node && node tests/eye-limits.test.js",
     "test:greeting": "tsc src/assistant/greetingSchedule.ts src/assistant/greetingMemory.ts src/assistant/greetingHistory.ts --rootDir src --outDir tests/build --module commonjs --target ES2020 --skipLibCheck --moduleResolution node && node tests/greeting-schedule.test.js && node tests/greeting-memory.test.js",
     "test:recall": "tsc src/assistant/memoryOps.ts src/assistant/memoryRank.ts src/assistant/moodTrend.ts src/assistant/correction.ts src/assistant/memoryNudge.ts --rootDir src --outDir tests/build --module commonjs --target ES2020 --skipLibCheck --moduleResolution node && node tests/memory-rank.test.js && node tests/mood-trend.test.js && node tests/correction.test.js && node tests/memory-nudge.test.js",
     "test:memory": "tsc src/assistant/memoryOps.ts src/assistant/chatSummary.ts --rootDir src --outDir tests/build --module commonjs --target ES2020 --skipLibCheck --moduleResolution node && node tests/memory-ops.test.js && node tests/chat-summary.test.js",

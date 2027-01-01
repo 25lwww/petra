@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 /** 所有对外发布的包都必须内置这把公钥（换 key 时同步改这里） */
-const EXPECTED_KEY_ID = "7CB49615F65D3C41";
+const EXPECTED_KEY_ID = "C4321841247B3DFF"; // 25lwww/petra fork 的 updater 公钥
 
 function keyIdOf(pubkeyB64) {
   try {
@@ -54,7 +54,7 @@ if (!keyId) {
 if (tagVersion && tagVersion !== pkg.version) {
   errors.push(`tag ${ref} 与 package.json 版本 ${pkg.version} 不一致`);
 }
-if (!/^https:\/\/github\.com\/ks-kbl\/petra\/releases\//.test(endpoint)) {
+if (!/^https:\/\/github\.com\/25lwww\/petra\/releases\//.test(endpoint)) {
   errors.push(`updater endpoint 未指向新仓库：${endpoint || "(空)"}`);
 }
 

@@ -127,7 +127,20 @@ Petra 是一个 Windows 桌面桌宠：一个会漫游、躲避鼠标、视线�
 - 修复 esbuild 临时文件删除被拒（`scripts/with-local-temp.mjs`）
 - 默认 **release 构建**：`npm run build:release`（= `tauri build`，产出 exe + MSI + NSIS），
   也可双击 `构建Release.bat`
-- 更新检测地址指向本仓库的 Release：`https://github.com/25lwww/petra/releases/latest/download/latest.json`
+### 7. 模型调节：眼球移动范围限位
+
+- 右键 / 控制面板进入「🎨 模型调节（测试）」→「物理 & 外观」底部新增 **眼球移动范围** 四个滑杆：
+  眼球左移范围 / 右移范围 / 上移范围 / 下移范围（0～1，1 = 原始幅度，默认 1.00）
+- 按方向限制**最终视线偏移**（鼠标跟随、表情、随机小动作、动作池都会受限），
+  解决部分 PSD 虹膜可移动余量小而“瞳孔滑出眼眶、一只眼像翻白眼”的问题
+- 参数按模型分别保存（`settings.modelParams[模型名]`），设置面板的「重置默认」会一并复位
+
+### 8. 自动更新（latest.json + 签名）
+
+- 使用本仓库自有的 Tauri updater 签名密钥（公钥写在 `src-tauri/tauri.conf.json`，私钥不入库）
+- Release 附带 `latest.json`（含版本号、下载地址与签名），客户端「检查更新」从
+  `https://github.com/25lwww/petra/releases/latest/download/latest.json` 获取，并做签名验证后安装
+- 构建时设置 `TAURI_SIGNING_PRIVATE_KEY_PATH` / `TAURI_SIGNING_PRIVATE_KEY` 后，`createUpdaterArtifacts: true` 会为安装包生成 `.sig`
 
 ## 安装与使用
 
