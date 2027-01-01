@@ -1,212 +1,209 @@
-/* 扫雷 / 五子棋共用的桌宠对局外观 */
-.bs-shell {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
+/* ==========================================================================
+   扫雷 / 五子棋 —— 与双人立直麻将（style.css 的 .mg-* 窗口体系）一致的界面
+   头部 = mg-head，牌桌 = mg-table，对家座位 = mg-seat-pet，底部动作 = mg-actions，
+   结算 = mg-banner；本文件只补棋盘的专属样式。
+   ========================================================================== */
 
-.bs-head {
-  position: relative;
-  z-index: 8;
-  flex: none;
-  height: 44px;
-  margin: 8px 10px 0;
-  padding: 0 8px;
+.gb-app { isolation: isolate; }
+
+/* 棋盘所在区域：在 .mg-table 内，位于对家座位下方、底部动作条上方 */
+.gb-arena {
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  right: 0;
+  top: 146px;
+  bottom: 72px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  border: 1px solid rgba(213, 182, 124, 0.28);
-  border-radius: 12px;
-  background: rgba(27, 36, 52, 0.94);
-  box-shadow: 0 6px 20px rgba(5, 8, 18, 0.24);
-}
-
-.bs-title {
-  font-weight: 700;
-  font-size: 13px;
-  letter-spacing: 0.5px;
-  color: #f4eddd;
-  white-space: nowrap;
-}
-.bs-sub {
-  font-size: 10px;
-  color: rgba(170, 181, 198, 0.78);
-  white-space: nowrap;
-}
-.bs-spacer { flex: 1; }
-
-.bs-btn {
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.05);
-  color: rgba(245, 243, 237, 0.78);
-  font-size: 10px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.bs-btn:hover { background: rgba(255, 255, 255, 0.13); color: #fff; }
-.bs-btn.primary { background: rgba(255, 122, 168, 0.28); border-color: rgba(255, 150, 190, 0.4); color: #ffe4f2; }
-.bs-btn:disabled { opacity: 0.4; cursor: default; }
-
-.bs-select {
-  height: 28px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 8px;
-  background: rgba(11, 17, 31, 0.7);
-  color: #f3ebdd;
-  font-size: 10px;
-  padding: 0 6px;
-}
-
-.bs-pet-speech {
-  position: absolute;
-  z-index: 9;
-  top: 112px;
-  right: 16px;
-  max-width: 300px;
-  padding: 10px 13px;
-  border: 1px solid rgba(109, 91, 60, 0.22);
-  border-radius: 12px 12px 12px 3px;
-  color: #293147;
-  background: rgba(251, 247, 237, 0.97);
-  box-shadow: 0 6px 16px rgba(2, 6, 20, 0.24);
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-
-.bs-pet-seat {
-  position: absolute;
-  z-index: 6;
-  left: 50%;
-  top: 50px;
-  transform: translateX(-50%);
-  color: rgba(243, 235, 221, 0.66);
-  font-size: 9px;
-  letter-spacing: 1px;
+  justify-content: center;
   pointer-events: none;
 }
+.gb-arena > * { pointer-events: auto; }
 
-.bs-board-wrap {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding-top: 185px;
+.gb-board {
+  box-sizing: content-box;
+  user-select: none;
 }
 
-.bs-banner {
-  position: absolute;
-  z-index: 20;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  min-width: 240px;
-  padding: 16px 20px;
-  border: 1px solid rgba(213, 182, 124, 0.4);
-  border-radius: 14px;
-  background: rgba(20, 27, 42, 0.97);
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
-  text-align: center;
-  color: #f4eddd;
-}
-.bs-banner-title { font-size: 20px; font-weight: 800; margin-bottom: 6px; }
-.bs-banner-sub { font-size: 11px; color: rgba(220, 226, 238, 0.72); margin-bottom: 12px; }
-.bs-banner-actions { display: flex; gap: 8px; justify-content: center; }
-
-/* ---------- 扫雷 ---------- */
-.ms-board {
+/* ---------------- 扫雷 ---------------- */
+.gb-board.ms-board {
+  --ms-cell: 40px;
   display: grid;
-  gap: 2px;
-  padding: 8px;
-  border: 1px solid rgba(213, 182, 124, 0.3);
-  border-radius: 12px;
-  background: rgba(17, 21, 34, 0.88);
+  gap: 4px;
+  padding: 7px;
+  border: 1px solid rgba(213, 182, 124, .34);
+  border-radius: 14px;
+  background: rgba(11, 17, 31, .55);
+  box-shadow: inset 0 2px 8px rgba(0, 0, 0, .35), 0 8px 24px rgba(3, 6, 15, .35);
 }
 .ms-cell {
-  width: 34px;
-  height: 34px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 5px;
-  background: linear-gradient(180deg, rgba(80, 98, 124, 0.9), rgba(48, 62, 83, 0.9));
-  color: #f3ebdd;
-  font-size: 13px;
-  font-weight: 800;
-  line-height: 1;
   display: grid;
   place-items: center;
-  cursor: pointer;
+  width: var(--ms-cell);
+  height: var(--ms-cell);
+  box-sizing: border-box;
   padding: 0;
+  border: 1px solid rgba(104, 96, 79, .30);
+  border-radius: 6px;
+  background: linear-gradient(155deg, #fdfaf2, #e6dfcf);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .85), 0 2px 0 rgba(120, 108, 86, .55);
+  color: #2c3550;
+  font: 800 19px/1 "Yu Mincho", "Noto Serif CJK SC", SimSun, serif;
+  cursor: pointer;
+  transition: transform .08s ease, filter .12s ease;
 }
-.ms-cell:hover { filter: brightness(1.15); }
+.ms-cell:hover { filter: brightness(1.04); }
+.ms-cell:active { transform: translateY(1px); }
+.ms-cell:focus-visible { outline: 2px solid #ead18a; outline-offset: 1px; }
 .ms-cell.revealed {
-  background: rgba(238, 231, 214, 0.92);
-  color: #243248;
+  background: rgba(12, 22, 36, .55);
+  border-color: rgba(213, 182, 124, .12);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .45);
   cursor: default;
+  color: #e9e4d8;
 }
-.ms-cell.flagged { color: #ffd166; }
-.ms-cell.mine { background: rgba(202, 70, 92, 0.9); color: #fff; }
-.ms-cell.hint { outline: 2px solid #ffd166; outline-offset: -2px; }
-.ms-cell.n1 { color: #3d6fb4; }
-.ms-cell.n2 { color: #3f8a5c; }
-.ms-cell.n3 { color: #c04b5c; }
-.ms-cell.n4 { color: #6d4aa8; }
-.ms-cell.n5, .ms-cell.n6, .ms-cell.n7, .ms-cell.n8 { color: #8a4b2f; }
-.ms-status { font-size: 10px; color: rgba(220, 226, 238, 0.72); }
-.ms-hint { font-size: 10px; color: rgba(255, 209, 102, 0.86); }
+.ms-cell.revealed:hover { filter: none; }
+.ms-cell.n1 { color: #8fb7f0; }
+.ms-cell.n2 { color: #9fd9a8; }
+.ms-cell.n3 { color: #f3a6a6; }
+.ms-cell.n4 { color: #c8a8ef; }
+.ms-cell.n5 { color: #f0c48a; }
+.ms-cell.n6 { color: #8fd8d8; }
+.ms-cell.n7 { color: #f3f3ef; }
+.ms-cell.n8 { color: #aab5c6; }
+.ms-cell.mine {
+  color: #ff8a80;
+  background: rgba(94, 20, 28, .6);
+  font-size: 21px;
+}
+.ms-cell.flagged { color: #c94a4a; font-size: 21px; }
+.ms-cell.hint {
+  outline: 2px solid #ead18a;
+  outline-offset: -2px;
+  animation: gb-hint-pulse .6s ease-in-out 2;
+}
+@keyframes gb-hint-pulse {
+  50% { box-shadow: 0 0 0 4px rgba(234, 209, 138, .35), inset 0 1px 0 rgba(255, 255, 255, .85); }
+}
 
-/* ---------- 五子棋 ---------- */
-.gm-board {
+/* ---------------- 五子棋 ---------------- */
+.gb-board.gm-board {
+  --gm-cell: 25px;
   display: grid;
-  gap: 0;
   padding: 10px;
-  border: 1px solid rgba(213, 182, 124, 0.32);
+  border: 1px solid rgba(213, 182, 124, .55);
   border-radius: 12px;
-  background: #d9b982;
-  box-shadow: inset 0 0 0 2px rgba(80, 54, 30, 0.15), 0 12px 30px rgba(5, 8, 18, 0.3);
+  background: linear-gradient(145deg, #dcb781, #b78c56 55%, #a57a48);
+  box-shadow: 0 10px 26px rgba(3, 6, 15, .45), inset 0 0 0 1px rgba(255, 240, 205, .35),
+    inset 0 0 22px rgba(60, 35, 10, .35);
 }
 .gm-cell {
   position: relative;
-  width: 28px;
-  height: 28px;
-  border: 0;
+  width: var(--gm-cell);
+  height: var(--gm-cell);
   padding: 0;
+  border: 0;
   background: transparent;
   cursor: pointer;
 }
 .gm-cell::before {
   content: "";
   position: absolute;
-  inset: 50% 0 auto;
+  left: 0;
+  right: 0;
+  top: 50%;
   height: 1px;
-  background: rgba(80, 54, 30, 0.35);
+  background: rgba(72, 46, 20, .55);
 }
 .gm-cell::after {
   content: "";
   position: absolute;
-  inset: 0 50% auto;
+  top: 0;
+  bottom: 0;
+  left: 50%;
   width: 1px;
-  height: 100%;
-  background: rgba(80, 54, 30, 0.35);
-}
-.gm-cell .gm-stone {
-  position: absolute;
-  z-index: 2;
-  inset: 3px;
-  border-radius: 50%;
-  box-shadow: 0 2px 4px rgba(22, 14, 8, 0.28);
-}
-.gm-cell .gm-stone.black { background: radial-gradient(circle at 35% 30%, #59616f, #11151d 70%); }
-.gm-cell .gm-stone.white { background: radial-gradient(circle at 35% 30%, #ffffff, #cfd2d8 72%); }
-.gm-cell.last .gm-stone { outline: 2px solid #ffd166; outline-offset: 1px; }
-.gm-cell:hover .gm-ghost {
-  position: absolute;
-  inset: 5px;
-  border-radius: 50%;
-  background: rgba(20, 20, 20, 0.28);
+  background: rgba(72, 46, 20, .55);
 }
 .gm-cell.disabled { cursor: default; }
+.gm-cell:focus-visible { outline: 2px solid #f0d58a; outline-offset: -2px; }
+.gm-stone {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  top: 50%;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+.gm-stone.black {
+  background: radial-gradient(circle at 35% 30%, #6a6f80, #1a1c24 55%, #05060a);
+  box-shadow: 0 2px 3px rgba(0, 0, 0, .45), inset 0 1px 1px rgba(255, 255, 255, .25);
+}
+.gm-stone.white {
+  background: radial-gradient(circle at 35% 30%, #ffffff, #ebe8df 55%, #b9b3a4);
+  box-shadow: 0 2px 3px rgba(0, 0, 0, .35), inset 0 1px 1px rgba(255, 255, 255, .8);
+}
+.gm-stone.is-last { box-shadow: 0 0 0 2px #f0d58a, 0 2px 3px rgba(0, 0, 0, .45); }
+.gm-ghost {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle at 35% 30%, rgba(90, 94, 110, .75), rgba(10, 12, 18, .75) 60%);
+  display: none;
+  opacity: 0;
+  transition: opacity .1s ease;
+  pointer-events: none;
+}
+.gm-cell:not(.disabled):hover .gm-ghost { display: block; opacity: .45; }
+
+/* ---------------- 共用：底部动作条 / 难度选择 / 结算 ---------------- */
+.mg-actions.gb-actions {
+  bottom: 14px;
+  width: auto;
+  max-width: calc(100% - 40px);
+  gap: 10px;
+  padding: 6px 12px;
+}
+.gb-field-label {
+  color: var(--mg-muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.gb-select {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 30px;
+  padding: 0 26px 0 10px;
+  border: 1px solid rgba(255, 255, 255, .12);
+  border-radius: 8px;
+  outline: none;
+  color: #f3ebdd;
+  background: rgba(11, 17, 31, .62)
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6'><path d='M0 0l5 6 5-6z' fill='%23d5b67c'/></svg>")
+    no-repeat right 9px center / 10px 6px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.gb-select:hover,
+.gb-select:focus-visible { border-color: rgba(240, 216, 148, .42); }
+.gb-select option { color: #1b2434; background: #ffffff; }
+
+.mg-banner.gb-banner {
+  width: min(380px, calc(100% - 48px));
+  padding: 20px 24px 18px;
+  max-height: none;
+}
+.mg-banner.gb-banner .mg-banner-text { max-height: 180px; margin-top: 6px; }
+.gb-banner-actions {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+}

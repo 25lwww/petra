@@ -1,3 +1,4 @@
+/* 商店面板 —— 淡白菜单风 */
 .shop-panel {
   display: flex;
   flex-direction: column;
@@ -11,44 +12,45 @@
 }
 
 .shop-title {
-  font-size: 15px;
+  font-size: 13.5px;
   font-weight: 700;
-  color: #ffd6f1;
+  color: #3a2a45;
 }
 
 .shop-balance {
   font-size: 13px;
   font-weight: 700;
-  color: #ffd08a;
+  color: #b8792a;
 }
 
-.shop-toolbar {
-  display: flex;
-  justify-content: flex-end;
-}
+.shop-toolbar { display: flex; justify-content: flex-end; }
 
 .shop-add {
   border: 0;
-  border-radius: 9px;
-  padding: 7px 12px;
-  background: linear-gradient(180deg, #ffd6f1, #f7b8dd);
-  color: #2a1b2a;
+  border-radius: 8px;
+  padding: 6px 12px;
+  background: rgba(255, 185, 210, .72);
+  box-shadow: inset 0 0 0 1px rgba(208, 106, 154, .30);
+  color: #4a2340;
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
 }
 
+.shop-add:hover { background: rgba(255, 185, 210, .95); }
+
 .shop-items {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 
 .shop-item {
-  border: 1px solid rgba(255, 214, 240, 0.14);
-  border-radius: 11px;
+  border: 1px solid rgba(90, 60, 110, .10);
+  border-radius: 10px;
   padding: 9px 10px;
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, .55);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .7);
 }
 
 .shop-item-top {
@@ -61,12 +63,13 @@
 .shop-item-name {
   font-size: 13px;
   font-weight: 600;
+  color: #3a2a45;
 }
 
 .shop-item-price {
   font-size: 12px;
   font-weight: 700;
-  color: #ffd08a;
+  color: #b8792a;
   white-space: nowrap;
 }
 
@@ -74,13 +77,13 @@
   margin-top: 5px;
   font-size: 11px;
   line-height: 1.5;
-  color: rgba(244, 234, 246, 0.62);
+  color: rgba(58, 42, 69, .62);
 }
 
 .shop-item-meta {
   margin-top: 5px;
   font-size: 10.5px;
-  color: rgba(244, 234, 246, 0.5);
+  color: rgba(58, 42, 69, .46);
 }
 
 .shop-actions {
@@ -93,30 +96,29 @@
 .shop-btn {
   border: 0;
   border-radius: 7px;
-  padding: 5px 8px;
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(244, 234, 246, 0.82);
+  padding: 5px 9px;
+  background: rgba(255, 255, 255, .62);
+  box-shadow: inset 0 0 0 1px rgba(90, 60, 110, .10);
+  color: rgba(58, 42, 69, .82);
   font-size: 11px;
   cursor: pointer;
 }
 
 .shop-btn:hover {
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 185, 210, .45);
+  box-shadow: inset 0 0 0 1px rgba(208, 106, 154, .30);
 }
 
 .shop-btn.primary {
-  background: rgba(255, 122, 168, 0.28);
-  color: #fff;
+  background: rgba(255, 185, 210, .72);
+  box-shadow: inset 0 0 0 1px rgba(208, 106, 154, .30);
+  color: #4a2340;
+  font-weight: 700;
 }
 
-.shop-btn.danger {
-  color: #ff9c9c;
-}
+.shop-btn.danger { color: #c94a4a; }
 
-.shop-btn:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
+.shop-btn:disabled { opacity: .4; cursor: default; }
 
 .shop-form {
   display: flex;
@@ -134,25 +136,27 @@
   width: 84px;
   flex-shrink: 0;
   font-size: 11px;
-  color: rgba(244, 234, 246, 0.62);
+  color: rgba(58, 42, 69, .62);
 }
 
 .shop-input,
 .shop-select {
   flex: 1;
   min-width: 0;
-  border: 1px solid rgba(255, 214, 240, 0.18);
+  border: 1px solid rgba(90, 60, 110, .16);
   border-radius: 8px;
   padding: 6px 8px;
-  background: rgba(0, 0, 0, 0.2);
-  color: #f4eaf6;
+  background: rgba(255, 255, 255, .75);
+  color: #3a2a45;
   font-size: 12px;
   outline: none;
+  box-shadow: inset 0 1px 2px rgba(40, 20, 60, .06);
 }
 
 .shop-input:focus,
 .shop-select:focus {
-  border-color: rgba(255, 214, 240, 0.5);
+  border-color: rgba(208, 106, 154, .55);
+  box-shadow: 0 0 0 2px rgba(255, 185, 210, .35);
 }
 
 .shop-form-actions {
@@ -171,7 +175,7 @@
   margin-top: 4px;
   font-size: 11px;
   font-weight: 600;
-  color: rgba(244, 234, 246, 0.62);
+  color: rgba(58, 42, 69, .62);
 }
 
 .shop-history {
@@ -185,13 +189,10 @@
   align-items: center;
   gap: 8px;
   font-size: 10.5px;
-  color: rgba(244, 234, 246, 0.52);
+  color: rgba(58, 42, 69, .52);
 }
 
-.shop-history-time {
-  width: 74px;
-  flex-shrink: 0;
-}
+.shop-history-time { width: 74px; flex-shrink: 0; }
 
 .shop-history-name {
   flex: 1;
@@ -201,6 +202,4 @@
   white-space: nowrap;
 }
 
-.shop-history-price {
-  color: #ffd08a;
-}
+.shop-history-price { color: #b8792a; }

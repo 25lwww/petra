@@ -1,8 +1,12 @@
-/** 扫雷 + 桌宠陪玩：桌宠会认真报点，也会偶尔骗你。 */
+/**
+ * 扫雷 + 桌宠陪玩：桌宠会认真报点，也会偶尔骗你。
+ * 窗口外壳与双人立直麻将一致（mg-head / mg-table / mg-seat / mg-actions / mg-banner + 深靛蓝牌桌主题）。
+ */
 import { registerMiniGame } from "../host";
-import { dockPetOpposite, gameButton } from "../dock";
+import { syncGamePetAnchor } from "../dock";
 import { centerGameWindow } from "../window";
 import type { MiniGameContext, MiniGameInstance } from "../types";
+import { actionButton, el, emblem, toolButton } from "../board-ui";
 import {
   clickCell,
   createGame,
@@ -14,40 +18,67 @@ import {
 } from "./logic";
 import "../board-games.css";
 
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  if (text) node.textContent = text;
-  return node;
-}
+const PET_LINES = [
+  "我一直在看着雷区哦。",
+  "慌什么，慢慢想。",
+  "这格我见过，你信不信？",
+  "劝你点之前先问问我，虽然我不一定说实话。",
+];
 
 export function mountMinesweeper(ctx: MiniGameContext): MiniGameInstance {
-  const shell = el("div", "bs-shell ms-shell");
-  const head = el("div", "bs-head");
-  const title = el("div", "bs-title", "💣 扫雷");
-  const sub = el("div", "bs-sub", "和桌宠一起排雷");
-  title.setAttribute("data-tauri-drag-region", "");
-  sub.setAttribute("data-tauri-drag-region", "");
-  head.append(title, sub);
-  const status = el("div", "bs-status", "");
-  const hint = el("div", "bs-hint", "");
-  const spacer = el("div", "bs-spacer");
-  spacer.setAttribute("data-tauri-drag-region", "");
-  const ask = gameButton("让桌宠看一眼", "bs-btn primary");
-  const restart = gameButton("重开", "bs-btn");
-  const close = gameButton("×", "bs-btn");
-  close.title = "关闭游戏";
-  head.append(status, hint, spacer, ask, restart, close);
-  shell.appendChild(head);
+  // ---------- 窗口骨架（与双人麻将一致） ----------
+  const app = el("div", "mg-riichi gb-app ms-app");
 
-  const speech = el("div", "bs-pet-speech", "我先看着，你点格子就行。");
-  shell.appendChild(speech);
+  const head = el("header", "mg-head");
+  head.title = "按住空白处拖动窗口";
+  head.setAttribute("data-tauri-drag-region", "");
+  const brand = el("div", "mg-title");
+  brand.append(emblem(), el("span", "mg-title-text", "扫雷 · 排雷对局"));
 
-  const wrap = el("div", "bs-board-wrap");
-  const board = el("div", "ms-board");
-  wrap.appendChild(board);
-  shell.appendChild(wrap);
-  ctx.root.appendChild(shell);
+  const overview = el("div", "mg-overview");
+  const score = el("div", "mg-score");
+  const minesEl = el("span", "mg-score-me", "雷 10");
+  const flagsEl = el("span", "mg-score-pet", "旗 0");
+  score.append(minesEl, el("span", "mg-score-sep", "·"), flagsEl);
+  const status = el("div", "mg-status");
+  const timeEl = el("span", "mg-handno", "⏱ 0s");
+  const sizeEl = el("span", "mg-wall-count", "9×9 · 首点安全");
+  status.append(timeEl, el("span", "mg-status-sep", "·"), sizeEl);
+  overview.append(score, status);
+
+  const tools = el("div", "mg-head-btns");
+  const restartBtn = toolButton("rotate-ccw", "重开", () => reset(), "重开一局");
+  const exitBtn = toolButton("x", "退出", () => ctx.close(), "关闭游戏");
+  tools.append(restartBtn, exitBtn);
+  head.append(brand, overview, tools);
+
+  const table = el("main", "mg-table");
+
+  const petSeat = el("section", "mg-seat mg-seat-pet");
+  petSeat.appendChild(el("div", "mg-seat-name", "桌宠 · 雷区军师"));
+  const petHit = el("button", "mg-pet-hit");
+  petHit.type = "button";
+  petHit.setAttribute("aria-label", "与对面的桌宠互动");
+  petHit.addEventListener("click", (e) => {
+    e.stopPropagation();
+    say(PET_LINES[Math.floor(Math.random() * PET_LINES.length)]);
+  });
+  petSeat.append(petHit, el("div", "mg-pet-speech", "我先看着，你点格子就行。"));
+
+  const arena = el("div", "gb-arena");
+  const board = el("div", "gb-board ms-board");
+  arena.appendChild(board);
+
+  const actions = el("footer", "mg-actions gb-actions");
+  const askBtn = actionButton("让桌宠看一眼", "mg-btn mg-btn-primary", () => askNow(), "让桌宠看一眼悬停的格子（偶尔会骗你）");
+  const hintEl = el("span", "mg-hint", "把鼠标移到格子上，桌宠会看着");
+  actions.append(askBtn, hintEl);
+
+  table.append(petSeat, arena, actions);
+  app.append(head, table);
+  ctx.root.appendChild(app);
+
+  const speech = app.querySelector<HTMLElement>(".mg-pet-speech")!;
 
   let game: MineGame = createGame();
   let hover: { row: number; col: number } | null = null;
@@ -55,8 +86,7 @@ export function mountMinesweeper(ctx: MiniGameContext): MiniGameInstance {
   let banner: HTMLElement | null = null;
   let closed = false;
   let restoreWindow: (() => void) | null = null;
-  const undock = dockPetOpposite(0.36, 105);
-  // 游戏窗口先居中；关闭时恢复桌宠原来在桌面上的位置
+  const undock = syncGamePetAnchor(app);
   void centerGameWindow().then((restore) => {
     if (closed) restore();
     else restoreWindow = restore;
@@ -72,27 +102,32 @@ export function mountMinesweeper(ctx: MiniGameContext): MiniGameInstance {
   };
 
   const updateStatus = () => {
-    status.textContent = `💣 ${remainingMines(game)}  🚩 ${flagCount(game)}  ⏱ ${elapsed()}s`;
+    minesEl.textContent = `雷 ${remainingMines(game)}`;
+    flagsEl.textContent = `旗 ${flagCount(game)}`;
+    timeEl.textContent = `⏱ ${elapsed()}s`;
     if (hover) {
       const cell = game.cells[hover.row]?.[hover.col];
-      hint.textContent = `第 ${hover.row + 1} 行第 ${hover.col + 1} 列${cell?.revealed ? " · 已翻开" : ""}`;
+      hintEl.textContent = `第 ${hover.row + 1} 行 · 第 ${hover.col + 1} 列${cell?.revealed ? " · 已翻开" : cell?.flagged ? " · 已插旗" : ""}`;
     } else {
-      hint.textContent = "鼠标移到格子上，桌宠会看着";
+      hintEl.textContent = "把鼠标移到格子上，桌宠会看着";
     }
   };
 
-  const showBanner = (title: string, sub: string) => {
+  const showBanner = (kicker: string, title: string, sub: string) => {
     banner?.remove();
-    banner = el("div", "bs-banner");
-    banner.append(el("div", "bs-banner-title", title), el("div", "bs-banner-sub", sub));
-    const actions = el("div", "bs-banner-actions");
-    const again = gameButton("再来一局", "bs-btn primary");
-    const quit = gameButton("收起棋盘", "bs-btn");
-    again.addEventListener("click", reset);
-    quit.addEventListener("click", () => ctx.close());
-    actions.append(again, quit);
-    banner.appendChild(actions);
-    shell.appendChild(banner);
+    banner = el("div", "mg-banner gb-banner");
+    const actionsRow = el("div", "gb-banner-actions");
+    actionsRow.append(
+      actionButton("再来一局", "mg-btn mg-btn-primary", () => reset()),
+      actionButton("收起棋盘", "mg-btn mg-btn-subtle", () => ctx.close()),
+    );
+    banner.append(
+      el("div", "mg-banner-kicker", kicker),
+      el("div", "mg-banner-title", title),
+      el("div", "mg-banner-text", sub),
+      actionsRow,
+    );
+    table.appendChild(banner);
   };
 
   const stopTimer = () => {
@@ -108,8 +143,8 @@ export function mountMinesweeper(ctx: MiniGameContext): MiniGameInstance {
   };
 
   const paint = () => {
-    board.style.gridTemplateColumns = `repeat(${game.cols}, 34px)`;
-    board.innerHTML = "";
+    board.style.gridTemplateColumns = `repeat(${game.cols}, var(--ms-cell))`;
+    board.replaceChildren();
     for (let r = 0; r < game.rows; r++) {
       for (let c = 0; c < game.cols; c++) {
         const cell = game.cells[r][c];
@@ -121,16 +156,17 @@ export function mountMinesweeper(ctx: MiniGameContext): MiniGameInstance {
           b.classList.add("revealed");
           if (cell.mine) {
             b.classList.add("mine");
-            b.textContent = "💥";
+            b.textContent = "✹";
           } else if (cell.adjacent > 0) {
             b.classList.add(`n${cell.adjacent}`);
             b.textContent = String(cell.adjacent);
           }
         } else if (cell.flagged) {
           b.classList.add("flagged");
-          b.textContent = "🚩";
+          b.textContent = "⚑";
         }
         b.addEventListener("pointermove", () => {
+          if (hover?.row === r && hover?.col === c) return;
           hover = { row: r, col: c };
           updateStatus();
         });
@@ -149,7 +185,7 @@ export function mountMinesweeper(ctx: MiniGameContext): MiniGameInstance {
             stopTimer();
             paint();
             updateStatus();
-            showBanner("💥 踩雷了", "桌宠说：下次我认真一点……或者更坏一点。");
+            showBanner("💥 踩雷了", "雷炸了", "桌宠说：下次我认真一点……或者更坏一点。");
             return;
           }
           say(
@@ -162,7 +198,7 @@ export function mountMinesweeper(ctx: MiniGameContext): MiniGameInstance {
           if (game.won) {
             stopTimer();
             say("全部排完啦！你比我想的厉害。");
-            showBanner("🎉 排雷成功", `用时 ${elapsed()} 秒，桌宠给你鼓掌。`);
+            showBanner("🎉 排雷成功", "雷区清空", `用时 ${elapsed()} 秒，桌宠给你鼓掌。`);
           }
         });
         b.addEventListener("contextmenu", (e) => {
@@ -179,18 +215,7 @@ export function mountMinesweeper(ctx: MiniGameContext): MiniGameInstance {
     }
   };
 
-  const reset = () => {
-    game = createGame();
-    hover = null;
-    banner?.remove();
-    banner = null;
-    stopTimer();
-    say("新一局。你点哪里？我帮你看看。");
-    paint();
-    updateStatus();
-  };
-
-  ask.addEventListener("click", () => {
+  const askNow = () => {
     if (game.over) return;
     let target = hover;
     if (!target || game.cells[target.row][target.col].revealed) {
@@ -211,10 +236,18 @@ export function mountMinesweeper(ctx: MiniGameContext): MiniGameInstance {
     );
     cell?.classList.add("hint");
     setTimeout(() => cell?.classList.remove("hint"), 1200);
-  });
+  };
 
-  restart.addEventListener("click", reset);
-  close.addEventListener("click", () => ctx.close());
+  const reset = () => {
+    game = createGame();
+    hover = null;
+    banner?.remove();
+    banner = null;
+    stopTimer();
+    say("新一局。你点哪里？我帮你看看。");
+    paint();
+    updateStatus();
+  };
 
   paint();
   updateStatus();

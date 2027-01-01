@@ -1,3 +1,4 @@
+/* 待办面板 —— 淡白菜单风（配色随 #feature-panel 的 CSS 变量） */
 .todo-panel {
   display: flex;
   flex-direction: column;
@@ -12,79 +13,82 @@
 }
 
 .todo-title {
-  font-size: 15px;
+  font-size: 13.5px;
   font-weight: 700;
-  color: #ffd6f1;
+  color: #3a2a45;
 }
 
 .todo-add {
   border: 0;
-  border-radius: 9px;
-  padding: 7px 12px;
-  background: linear-gradient(180deg, #ffd6f1, #f7b8dd);
-  color: #2a1b2a;
+  border-radius: 8px;
+  padding: 6px 12px;
+  background: rgba(255, 185, 210, .72);
+  box-shadow: inset 0 0 0 1px rgba(208, 106, 154, .30);
+  color: #4a2340;
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
+  transition: background .15s ease;
 }
+
+.todo-add:hover { background: rgba(255, 185, 210, .95); }
 
 .todo-tabs {
   display: flex;
   gap: 4px;
-  padding-bottom: 2px;
-  border-bottom: 1px solid rgba(255, 214, 240, 0.12);
+  padding: 3px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, .45);
+  box-shadow: inset 0 0 0 1px rgba(90, 60, 110, .08);
 }
 
 .todo-tab {
+  flex: 1;
   border: 0;
-  border-radius: 8px 8px 0 0;
-  padding: 6px 10px;
+  border-radius: 6px;
+  padding: 5px 8px;
   background: transparent;
-  color: rgba(244, 234, 246, 0.58);
+  color: rgba(58, 42, 69, .62);
   font-size: 12px;
   cursor: pointer;
 }
 
+.todo-tab:hover { color: #3a2a45; background: rgba(255, 185, 210, .30); }
+
 .todo-tab.active {
-  color: #2a1b2a;
-  background: #ffd6f1;
+  color: #4a2340;
+  background: rgba(255, 185, 210, .62);
+  box-shadow: inset 0 0 0 1px rgba(208, 106, 154, .28);
   font-weight: 700;
 }
 
 .todo-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 
 .todo-card {
-  border: 1px solid rgba(255, 214, 240, 0.14);
-  border-left: 3px solid rgba(255, 214, 240, 0.25);
-  border-radius: 11px;
+  border: 1px solid rgba(90, 60, 110, .10);
+  border-left: 3px solid rgba(208, 106, 154, .28);
+  border-radius: 10px;
   padding: 9px 10px;
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, .55);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .7);
 }
 
-.todo-card.imp-2 {
-  border-left-color: #ffc36b;
-}
-
-.todo-card.imp-3 {
-  border-left-color: #ff7aa8;
-}
-
-.todo-card.done {
-  opacity: 0.55;
-}
+.todo-card.imp-2 { border-left-color: #e8a13a; }
+.todo-card.imp-3 { border-left-color: #d06a9a; }
+.todo-card.done { opacity: .55; }
 
 .todo-card.pinned {
-  border-color: rgba(255, 214, 240, 0.38);
-  background: rgba(255, 214, 240, 0.065);
+  border-color: rgba(208, 106, 154, .38);
+  background: rgba(255, 214, 230, .5);
 }
 
 .todo-badge.pin {
-  background: linear-gradient(180deg, #ffd6f1, #f7b8dd);
-  color: #2a1b2a;
+  background: rgba(208, 106, 154, .82);
+  color: #fff;
   font-weight: 700;
 }
 
@@ -100,6 +104,7 @@
   font-weight: 600;
   line-height: 1.45;
   word-break: break-word;
+  color: #3a2a45;
 }
 
 .todo-badges {
@@ -111,23 +116,24 @@
 .todo-badge {
   font-size: 10px;
   line-height: 1;
-  padding: 3px 5px;
+  padding: 3px 6px;
   border-radius: 5px;
-  background: rgba(255, 122, 168, 0.22);
-  color: #ffd6f1;
+  background: rgba(255, 185, 210, .5);
+  color: #4a2340;
   white-space: nowrap;
 }
 
 .todo-badge.ghost {
-  background: rgba(255, 255, 255, 0.07);
-  color: rgba(244, 234, 246, 0.68);
+  background: rgba(255, 255, 255, .6);
+  color: rgba(58, 42, 69, .62);
+  box-shadow: inset 0 0 0 1px rgba(90, 60, 110, .10);
 }
 
 .todo-note {
   margin-top: 5px;
   font-size: 11px;
   line-height: 1.55;
-  color: rgba(244, 234, 246, 0.62);
+  color: rgba(58, 42, 69, .62);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -135,7 +141,7 @@
 .todo-meta {
   margin-top: 5px;
   font-size: 10.5px;
-  color: rgba(244, 234, 246, 0.5);
+  color: rgba(58, 42, 69, .46);
 }
 
 .todo-actions {
@@ -156,25 +162,35 @@
 .todo-btn {
   border: 0;
   border-radius: 7px;
-  padding: 5px 8px;
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(244, 234, 246, 0.82);
+  padding: 5px 9px;
+  background: rgba(255, 255, 255, .62);
+  box-shadow: inset 0 0 0 1px rgba(90, 60, 110, .10);
+  color: rgba(58, 42, 69, .82);
   font-size: 11px;
   cursor: pointer;
+  transition: background .15s ease, box-shadow .15s ease;
 }
 
 .todo-btn:hover {
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 185, 210, .45);
+  box-shadow: inset 0 0 0 1px rgba(208, 106, 154, .30);
 }
 
 .todo-btn.primary {
-  background: rgba(255, 122, 168, 0.28);
-  color: #fff;
+  background: rgba(255, 185, 210, .72);
+  box-shadow: inset 0 0 0 1px rgba(208, 106, 154, .30);
+  color: #4a2340;
+  font-weight: 700;
 }
 
-.todo-btn.danger {
-  color: #ff9c9c;
+.todo-btn.danger { color: #c94a4a; }
+
+.todo-btn.danger:hover {
+  background: rgba(201, 74, 74, .12);
+  box-shadow: inset 0 0 0 1px rgba(201, 74, 74, .30);
 }
+
+.todo-btn:disabled { opacity: .42; cursor: default; }
 
 .todo-form {
   display: flex;
@@ -192,25 +208,27 @@
   width: 96px;
   flex-shrink: 0;
   font-size: 11px;
-  color: rgba(244, 234, 246, 0.62);
+  color: rgba(58, 42, 69, .62);
 }
 
 .todo-input,
 .todo-select {
   flex: 1;
   min-width: 0;
-  border: 1px solid rgba(255, 214, 240, 0.18);
+  border: 1px solid rgba(90, 60, 110, .16);
   border-radius: 8px;
   padding: 6px 8px;
-  background: rgba(0, 0, 0, 0.2);
-  color: #f4eaf6;
+  background: rgba(255, 255, 255, .75);
+  color: #3a2a45;
   font-size: 12px;
   outline: none;
+  box-shadow: inset 0 1px 2px rgba(40, 20, 60, .06);
 }
 
 .todo-input:focus,
 .todo-select:focus {
-  border-color: rgba(255, 214, 240, 0.5);
+  border-color: rgba(208, 106, 154, .55);
+  box-shadow: 0 0 0 2px rgba(255, 185, 210, .35);
 }
 
 .todo-form-row {
@@ -218,13 +236,8 @@
   gap: 8px;
 }
 
-.todo-form-row .todo-field {
-  flex: 1;
-}
-
-.todo-form-row .todo-field-label {
-  width: 54px;
-}
+.todo-form-row .todo-field { flex: 1; }
+.todo-form-row .todo-field-label { width: 54px; }
 
 .todo-form-actions {
   display: flex;

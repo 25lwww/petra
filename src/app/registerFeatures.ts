@@ -24,7 +24,7 @@ export function registerFeatures(): void {
     menuItems: [
       {
         id: "open-life-system",
-        label: "人升系统",
+        label: "🥇 人升系统",
         onClick: () => openFeaturePanel("todo"),
       },
     ],

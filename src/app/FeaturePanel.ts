@@ -50,7 +50,7 @@ function ensureRoot(): HTMLElement {
 
   const title = document.createElement("div");
   title.className = "feature-panel-title";
-  title.textContent = "人升系统";
+  title.textContent = "🥇 人升系统";
 
   const close = document.createElement("button");
   close.className = "feature-panel-close";

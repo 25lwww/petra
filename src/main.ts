@@ -3910,6 +3910,12 @@ function buildMenu(engine: BehaviorEngine, opts?: { ignoreIdle?: boolean }): Men
           },
         },
         {
+          // 与单点托盘图标一致：手动隐藏桌宠（手动隐藏优先级最高，自动逻辑不再唤出）
+          id: "hide",
+          label: "隐藏",
+          onPick: () => void invoke("hide_pet").catch(() => {}),
+        },
+        {
           id: "quit",
           label: "退出",
           danger: true,

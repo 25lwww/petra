@@ -1,21 +1,35 @@
+/* 人升系统浮窗 —— 沿用右键桌宠菜单（.pet-menu）的淡白玻璃风格 */
 #feature-panel {
+  --fp-text: #3a2a45;
+  --fp-muted: rgba(58, 42, 69, .62);
+  --fp-faint: rgba(58, 42, 69, .46);
+  --fp-accent: #d06a9a;
+  --fp-accent-ink: #4a2340;
+  --fp-soft: rgba(255, 185, 210, .5);
+  --fp-line: rgba(90, 60, 110, .14);
+  --fp-card: rgba(255, 255, 255, .55);
+  --fp-card-line: rgba(90, 60, 110, .10);
+
   position: fixed;
   top: 12px;
   right: 12px;
-  z-index: 195; /* 高于左键信息板(180)与气泡(190)，低于右键菜单(200) */
+  z-index: 195; /* 高于左键信息板与气泡，低于右键菜单(200) */
   width: 400px;
   max-width: calc(100vw - 24px);
   max-height: calc(100vh - 24px);
   display: flex;
   flex-direction: column;
-  border-radius: 16px;
-  background: rgba(28, 22, 34, 0.92);
-  color: #f4eaf6;
-  border: 1px solid rgba(255, 214, 240, 0.22);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.38);
-  backdrop-filter: blur(14px);
-  overflow: hidden;
+  box-sizing: border-box;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, .88);
+  backdrop-filter: blur(16px) saturate(1.4);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  box-shadow: 0 14px 36px rgba(40, 20, 60, .26), 0 3px 10px rgba(40, 20, 60, .14),
+    inset 0 0 0 1px rgba(255, 255, 255, .9);
+  color: var(--fp-text);
   font-size: 13px;
+  line-height: 1.45;
+  overflow: hidden;
 }
 
 #feature-panel.hidden {
@@ -26,65 +40,76 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 12px 8px;
-  border-bottom: 1px solid rgba(255, 214, 240, 0.12);
+  padding: 11px 12px 6px 14px;
 }
 
 .feature-panel-title {
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: #ffd6f1;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: .02em;
+  color: var(--fp-text);
 }
 
 .feature-panel-close {
   width: 26px;
   height: 26px;
+  padding: 0;
   border: 0;
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #f4eaf6;
+  background: rgba(255, 255, 255, .55);
+  box-shadow: inset 0 0 0 1px rgba(90, 60, 110, .12);
+  color: rgba(58, 42, 69, .6);
   font-size: 18px;
   line-height: 1;
   cursor: pointer;
+  transition: background .15s ease, color .15s ease, box-shadow .15s ease;
 }
 
 .feature-panel-close:hover {
-  background: rgba(255, 120, 170, 0.35);
+  background: var(--fp-soft);
+  box-shadow: inset 0 0 0 1px rgba(208, 106, 154, .35);
+  color: var(--fp-accent-ink);
 }
 
 .feature-panel-tabs {
   display: flex;
   gap: 4px;
-  padding: 8px 10px 0;
+  margin: 0 12px;
+  padding: 4px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, .45);
+  box-shadow: inset 0 0 0 1px rgba(90, 60, 110, .08);
 }
 
 .feature-tab {
   flex: 1;
   border: 0;
-  border-radius: 9px 9px 0 0;
-  padding: 7px 8px;
+  border-radius: 7px;
+  padding: 6px 8px;
   background: transparent;
-  color: rgba(244, 234, 246, 0.62);
-  font-size: 12px;
+  color: var(--fp-muted);
+  font-size: 12.5px;
   cursor: pointer;
+  transition: background .15s ease, color .15s ease;
 }
 
 .feature-tab:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.06);
+  color: var(--fp-text);
+  background: rgba(255, 185, 210, .32);
 }
 
 .feature-tab.active {
-  color: #2a1b2a;
-  background: linear-gradient(180deg, #ffd6f1, #f7b8dd);
-  font-weight: 600;
+  color: var(--fp-accent-ink);
+  background: rgba(255, 185, 210, .62);
+  box-shadow: inset 0 0 0 1px rgba(208, 106, 154, .28);
+  font-weight: 700;
 }
 
 .feature-panel-content {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px;
+  padding: 10px 14px 14px;
 }
 
 .feature-panel-content::-webkit-scrollbar {
@@ -92,13 +117,220 @@
 }
 
 .feature-panel-content::-webkit-scrollbar-thumb {
-  background: rgba(255, 214, 240, 0.28);
+  background: rgba(208, 106, 154, .32);
   border-radius: 99px;
 }
 
 .feature-empty {
   padding: 24px 12px;
   text-align: center;
-  color: rgba(244, 234, 246, 0.55);
+  color: var(--fp-faint);
   line-height: 1.7;
 }
+
+/* ---------------- 功能面板共用控件（淡白菜单风） ---------------- */
+#feature-panel .todo-title,
+#feature-panel .shop-title,
+#feature-panel .pg-title,
+#feature-panel .st-title {
+  color: var(--fp-text);
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: .02em;
+}
+
+#feature-panel .todo-head,
+#feature-panel .shop-head,
+#feature-panel .pg-head,
+#feature-panel .st-head {
+  padding-bottom: 2px;
+}
+
+#feature-panel .todo-tabs {
+  gap: 4px;
+  padding: 3px;
+  border: 0;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, .45);
+  box-shadow: inset 0 0 0 1px rgba(90, 60, 110, .08);
+}
+
+#feature-panel .todo-tab {
+  flex: 1;
+  border-radius: 6px;
+  padding: 5px 8px;
+  color: var(--fp-muted);
+}
+
+#feature-panel .todo-tab:hover {
+  color: var(--fp-text);
+  background: rgba(255, 185, 210, .30);
+}
+
+#feature-panel .todo-tab.active {
+  background: rgba(255, 185, 210, .62);
+  box-shadow: inset 0 0 0 1px rgba(208, 106, 154, .28);
+  color: var(--fp-accent-ink);
+  font-weight: 700;
+}
+
+#feature-panel .todo-card,
+#feature-panel .shop-item,
+#feature-panel .pg-card,
+#feature-panel .st-card {
+  border: 1px solid var(--fp-card-line);
+  border-radius: 10px;
+  background: var(--fp-card);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .7);
+}
+
+#feature-panel .todo-card.pinned {
+  border-color: rgba(208, 106, 154, .38);
+  background: rgba(255, 214, 230, .5);
+}
+
+#feature-panel .todo-card.imp-2 { border-left-color: #e8a13a; }
+#feature-panel .todo-card.imp-3 { border-left-color: #d06a9a; }
+
+#feature-panel .todo-card-title,
+#feature-panel .shop-item-name { color: var(--fp-text); }
+
+#feature-panel .todo-note,
+#feature-panel .shop-item-line { color: var(--fp-muted); }
+
+#feature-panel .todo-meta,
+#feature-panel .shop-item-meta,
+#feature-panel .todo-field-label,
+#feature-panel .shop-field-label,
+#feature-panel .st-field-label,
+#feature-panel .pg-card-label,
+#feature-panel .shop-history-row,
+#feature-panel .shop-history-title,
+#feature-panel .st-hint,
+#feature-panel .pg-hint,
+#feature-panel .st-inline,
+#feature-panel .st-card-title {
+  color: var(--fp-muted);
+}
+
+#feature-panel .todo-badge {
+  background: rgba(255, 185, 210, .5);
+  color: var(--fp-accent-ink);
+}
+
+#feature-panel .todo-badge.pin {
+  background: rgba(208, 106, 154, .82);
+  color: #fff;
+  font-weight: 700;
+}
+
+#feature-panel .todo-badge.ghost {
+  background: rgba(255, 255, 255, .6);
+  color: var(--fp-muted);
+  box-shadow: inset 0 0 0 1px rgba(90, 60, 110, .10);
+}
+
+#feature-panel .todo-add,
+#feature-panel .shop-add,
+#feature-panel .todo-btn.primary,
+#feature-panel .shop-btn.primary,
+#feature-panel .pg-btn,
+#feature-panel .st-save { 
+  border: 0;
+  background: rgba(255, 185, 210, .72);
+  box-shadow: inset 0 0 0 1px rgba(208, 106, 154, .30);
+  color: var(--fp-accent-ink);
+  font-weight: 700;
+}
+
+#feature-panel .todo-add:hover,
+#feature-panel .shop-add:hover,
+#feature-panel .todo-btn.primary:hover,
+#feature-panel .shop-btn.primary:hover,
+#feature-panel .pg-btn:hover,
+#feature-panel .st-save:hover {
+  background: rgba(255, 185, 210, .95);
+}
+
+#feature-panel .todo-btn,
+#feature-panel .shop-btn,
+#feature-panel .st-data-btn,
+#feature-panel .st-style {
+  border: 0;
+  background: rgba(255, 255, 255, .62);
+  box-shadow: inset 0 0 0 1px rgba(90, 60, 110, .10);
+  color: rgba(58, 42, 69, .82);
+}
+
+#feature-panel .todo-btn:hover,
+#feature-panel .shop-btn:hover,
+#feature-panel .st-data-btn:hover,
+#feature-panel .st-style:hover {
+  background: rgba(255, 185, 210, .45);
+  box-shadow: inset 0 0 0 1px rgba(208, 106, 154, .30);
+  color: var(--fp-text);
+}
+
+#feature-panel .st-style.active {
+  background: rgba(255, 185, 210, .68);
+  box-shadow: inset 0 0 0 1px rgba(208, 106, 154, .32);
+  color: var(--fp-accent-ink);
+  font-weight: 700;
+}
+
+#feature-panel .todo-btn.danger,
+#feature-panel .shop-btn.danger { color: #c94a4a; }
+
+#feature-panel .todo-btn.danger:hover,
+#feature-panel .shop-btn.danger:hover {
+  background: rgba(201, 74, 74, .12);
+  box-shadow: inset 0 0 0 1px rgba(201, 74, 74, .30);
+}
+
+#feature-panel .todo-btn:disabled,
+#feature-panel .shop-btn:disabled { opacity: .42; cursor: default; }
+
+#feature-panel .todo-input,
+#feature-panel .todo-select,
+#feature-panel .shop-input,
+#feature-panel .shop-select,
+#feature-panel .pg-input,
+#feature-panel .st-input {
+  border: 1px solid rgba(90, 60, 110, .16);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .75);
+  color: var(--fp-text);
+  box-shadow: inset 0 1px 2px rgba(40, 20, 60, .06);
+}
+
+#feature-panel .todo-input::placeholder,
+#feature-panel .shop-input::placeholder,
+#feature-panel .pg-input::placeholder,
+#feature-panel .st-input::placeholder { color: rgba(58, 42, 69, .35); }
+
+#feature-panel .todo-input:focus,
+#feature-panel .todo-select:focus,
+#feature-panel .shop-input:focus,
+#feature-panel .shop-select:focus,
+#feature-panel .pg-input:focus,
+#feature-panel .st-input:focus {
+  border-color: rgba(208, 106, 154, .55);
+  box-shadow: 0 0 0 2px rgba(255, 185, 210, .35);
+}
+
+#feature-panel select option { color: #3a2a45; background: #ffffff; }
+
+#feature-panel .st-check { accent-color: #d06a9a; }
+#feature-panel .st-hidden-file { display: none; }
+
+#feature-panel .shop-balance,
+#feature-panel .shop-item-price,
+#feature-panel .shop-history-price,
+#feature-panel .pg-card-value { color: #b8792a; }
+
+#feature-panel .pg-card-value { color: #a34b7d; }
+#feature-panel .shop-history-price { color: #b8792a; }
+
+#feature-panel .pg-bar { background: rgba(90, 60, 110, .12); }
+#feature-panel .pg-bar-fill.affection { background: linear-gradient(90deg, #ff9ec7, #ff5f9e); }
+#feature-panel .pg-bar-fill.exp { background: linear-gradient(90deg, #ffd08a, #ff9f43); }
