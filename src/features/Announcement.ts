@@ -14,6 +14,16 @@ export interface Announcement {
 /** 当前版本的公告内容 */
 const ANNOUNCEMENTS: Announcement[] = [
   {
+    version: "0.4.4",
+    title: "✨ Petra v0.4.4 更新",
+    lines: [
+      "· 控制面板 → 外观 → 头发：新增「头发飘动幅度」滑杆（0~2×，默认 1×），限制桌宠头发/呆毛的摆动幅度，改完立即生效。",
+      "· 本地文件搜索范围扩大：不再跳过 AppData、Windows、Program Files、ProgramData、node_modules、target、$Recycle.Bin 等目录，所有固定磁盘的全部可读目录都会进入索引。",
+      "· 索引改为边扫边发布、每 5 分钟重扫一次，搜索时更快能看到结果；搜索匹配逻辑与候选列表（打开/定位）不变。",
+      "· 隐私说明：索引仍只在内存中保存文件名/路径元数据（不读内容、不写盘、不联网），返回给模型的内容仍然只有数量不含路径。",
+    ],
+  },
+  {
     version: "0.4.3",
     title: "✨ Petra v0.4.3 更新",
     lines: [

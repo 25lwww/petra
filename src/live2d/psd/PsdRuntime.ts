@@ -77,6 +77,8 @@ export interface RigParams {
   irisScale: number;
   eyeEase: number;
   mouthEase: number;
+  /** 头发飘动幅度倍率（0~2，1=默认） */
+  hairSway: number;
 }
 
 const DEFAULTS: RigParams = {
@@ -86,7 +88,7 @@ const DEFAULTS: RigParams = {
   mouthCY: 0, mouthCAng: 0, mouthScale: 1, eyeCY: 0, eyeCAng: 0,
   eyeScaleL: 1, eyeScaleR: 1, body: 0, bodySwing: 0, armY: 0, armPos: 0, armL: 0, armR: 0, bust: 2.5, bustY: 1,
   bangL: 0, bangC: 0, bangR: 0, physAmp: 2, soft: 2, fhAmp: 2, fhSoft: 0.4,
-  irisScale: 1, eyeEase: 0.3, mouthEase: 0.45,
+  irisScale: 1, eyeEase: 0.3, mouthEase: 0.45, hairSway: 1,
 };
 
 import { loadHandAxes, saveHandAxis, clearHandAxes, type HandAxis, type HandAxisStore } from "./handAxis";
@@ -698,6 +700,7 @@ export class PsdRuntime {
     const az = e.angleZ * 0.2, cz = Math.cos(az), sz = Math.sin(az);
     const ab = e.body * 0.085, cb = Math.cos(ab), sb = Math.sin(ab);
     const bn = L.bn;
+    const isHair = bn.includes("hair") || bn === "ahoge";
     const eyeSide = L.side;
     const EA = eyeSide === "L" ? A.eyeL : eyeSide === "R" ? A.eyeR : null;
     const vOpen = eyeSide === "L" ? e.eyeOpenL : e.eyeOpenR;
@@ -843,6 +846,8 @@ export class PsdRuntime {
           const sp = L.spr![s];
           dx += w * (sp.stiff.dx * (1 - softMix) + sp.soft.dx * softMix);
         }
+        // 头发飘动幅度倍率（控制面板「外观 → 头发」）：只缩放发丝/呆毛的摆动位移，不影响身体物理
+        if (isHair) dx *= e.hairSway ?? 1;
         x += dx * amp;
         y += Math.abs(dx) * amp * 0.12;
       }

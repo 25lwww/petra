@@ -1,20 +1,22 @@
 //! 本地文件索引与搜索：内置的轻量「Everything」式服务（只索引文件名/路径元数据，不读内容）。
 //!
 //! 设计要点：
-//! - 随应用启动在后台线程建立索引：用户目录 + 其它固定盘；之后每 45 秒增量重扫一次，
-//!   索引只存在内存里（不写磁盘，不联网），不读取文件内容；
-//! - 跳过系统/程序/缓存/隐藏目录与系统文件（AppData、Windows、Program Files、node_modules、
-//!   .git、所有点开头目录等），既提速也避免把隐私敏感目录带进索引；
+//! - 随应用启动在后台线程建立索引：所有固定磁盘（含系统盘）的全部目录都纳入索引
+//!   （AppData、Windows、Program Files、ProgramData、node_modules、target、$Recycle.Bin 等不作排除）；
+//!   每 5 分钟完整重扫一次；首次/重扫时边扫边发布，搜索可以立即查到已扫到的部分；
+//! - 跳过：符号链接/联接点（reparse point，防目录环）、无权限读取的目录；
+//! - 索引只存在内存里（不写磁盘，不联网），不读取文件内容；
 //! - 搜索只在用户明确让桌宠「找文件」时由工具触发，结果仅在本机弹窗展示给用户；
 //!   返回给模型的内容只有数量/状态，不包含具体路径，避免把文件名泄露给远端 API。
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
-const MAX_ENTRIES: usize = 350_000;
-const RESCAN_EVERY: Duration = Duration::from_secs(45);
+const MAX_ENTRIES: usize = 1_000_000;
+const RESCAN_EVERY: Duration = Duration::from_secs(300);
+const FLUSH_EVERY: usize = 4096;
 const MAX_QUERY_CHARS: usize = 120;
 
 #[derive(Clone, Serialize)]
@@ -38,14 +40,52 @@ pub struct FileSearchResponse {
     pub hits: Vec<FileHit>,
 }
 
+/// 紧凑条目：只保存原始路径 + 小写整路径（文件名小写是它的后缀切片）+ 元数据，
+/// 不额外保存文件名/目录/类型字符串，百万级索引也能控制内存。
 struct Entry {
     path: String,
-    name: String,
-    name_lower: String,
-    dir_lower: String,
+    path_lower: String,
+    /// 文件名（小写）在 path_lower 中的起始字节偏移
+    name_off: u32,
     size: u64,
     modified: u64,
-    kind: String,
+}
+
+impl Entry {
+    fn new(path: String, size: u64, modified: u64) -> Self {
+        let lower_path = path.to_lowercase();
+        let lower_name = path
+            .rsplit(|c| c == '\\' || c == '/')
+            .next()
+            .unwrap_or(&path)
+            .to_lowercase();
+        let mut off = lower_path.len().saturating_sub(lower_name.len());
+        while off > 0 && !lower_path.is_char_boundary(off) {
+            off -= 1;
+        }
+        Entry {
+            path,
+            path_lower: lower_path,
+            name_off: off as u32,
+            size,
+            modified,
+        }
+    }
+
+    #[inline]
+    fn name_lower(&self) -> &str {
+        &self.path_lower[self.name_off as usize..]
+    }
+
+    #[inline]
+    fn dir_lower(&self) -> &str {
+        let off = self.name_off as usize;
+        if off == 0 {
+            ""
+        } else {
+            &self.path_lower[..off - 1]
+        }
+    }
 }
 
 #[derive(Default)]
@@ -66,58 +106,32 @@ pub fn new_state() -> FileSearchState {
     FileSearchState { shared: Arc::new(Mutex::new(Index::default())) }
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
-
 fn metadata_ms(meta: &std::fs::Metadata) -> u64 {
     meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// 需要跳过的目录名（小写比较）：系统/程序/缓存/依赖目录；点开头的目录另行跳过（含 .ssh/.gnupg/.tauri 等隐私目录）。
-const SKIP_DIRS: &[&str] = &[
-    "appdata", "$recycle.bin", "system volume information", "windows", "program files",
-    "program files (x86)", "programdata", "node_modules", "target", "bower_components",
-    "__pycache__", "venv", "env", "site-packages", "winsxs", "recovery", "perflogs",
-    "msocache", "$windows.~bt", "$windows.~ws", "onedrivetemp", "packages", "dist", "build",
-];
-
-/// 跳过的「噪声文件」扩展名（临时/日志/编译中间产物）
-const SKIP_EXTS: &[&str] = &[
-    "tmp", "temp", "log", "lock", "pdb", "obj", "etl", "tlog", "cache", "part", "crdownload", "mui",
-];
-
-fn should_skip_dir_name(name: &str) -> bool {
-    if name.is_empty() || name.starts_with('.') {
-        return true;
-    }
-    let lower = name.to_lowercase();
-    SKIP_DIRS.contains(&lower.as_str())
-}
-
-fn should_skip_file(name: &str, ext: &str) -> bool {
-    if name.is_empty() || name.starts_with('.') {
-        return true;
-    }
-    SKIP_EXTS.contains(&ext)
-}
-
 #[cfg(windows)]
-fn is_hidden_or_system(meta: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const HIDDEN: u32 = 0x2;
-    const SYSTEM: u32 = 0x4;
-    const REPARSE: u32 = 0x400;
-    let attrs = meta.file_attributes();
-    attrs & (HIDDEN | SYSTEM | REPARSE) != 0
+fn fixed_drives() -> Vec<PathBuf> {
+    // 直接声明 Win32 API，避免依赖 windows crate 的具体模块路径；返回 3 = DRIVE_FIXED
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDriveTypeW(root: *const u16) -> u32;
+    }
+    let mut out = Vec::new();
+    for letter in b'A'..=b'Z' {
+        let root = format!("{}:\\", letter as char);
+        let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+        let kind = unsafe { GetDriveTypeW(wide.as_ptr()) };
+        if kind == 3 && Path::new(&root).is_dir() {
+            out.push(PathBuf::from(root));
+        }
+    }
+    out
 }
 
 #[cfg(not(windows))]
-fn is_hidden_or_system(meta: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    // Unix：以点开头的已由名字过滤；这里只排除 setuid 之类的特殊文件
-    let mode = meta.mode();
-    mode & 0o6000 != 0
+fn fixed_drives() -> Vec<PathBuf> {
+    Vec::new()
 }
 
 fn collect_roots() -> Vec<PathBuf> {
@@ -133,122 +147,159 @@ fn collect_roots() -> Vec<PathBuf> {
             return out;
         }
     }
-    let mut roots: Vec<PathBuf> = Vec::new();
     #[cfg(windows)]
     {
-        if let Ok(home) = std::env::var("USERPROFILE") {
-            let p = PathBuf::from(home);
-            if p.is_dir() {
-                roots.push(p);
+        // 优先级：系统盘的 Users（含当前用户目录与 AppData）> 其它普通目录 > Windows / Program Files / ProgramData 等
+        let drives = fixed_drives();
+        let mut out: Vec<PathBuf> = Vec::new();
+        for (di, drive) in drives.iter().enumerate() {
+            if di == 0 {
+                let mut userish: Vec<PathBuf> = Vec::new();
+                let mut normal: Vec<PathBuf> = Vec::new();
+                let mut system: Vec<PathBuf> = Vec::new();
+                if let Ok(rd) = std::fs::read_dir(drive) {
+                    for item in rd.flatten() {
+                        let Ok(ft) = item.file_type() else { continue };
+                        if !ft.is_dir() {
+                            continue;
+                        }
+                        let name = item.file_name().to_string_lossy().to_lowercase();
+                        let p = item.path();
+                        if name == "users" {
+                            userish.push(p);
+                        } else if matches!(
+                            name.as_str(),
+                            "windows" | "program files" | "program files (x86)" | "programdata"
+                                | "$recycle.bin" | "system volume information" | "recovery"
+                                | "perflogs" | "msocache" | "$windows.~bt" | "$windows.~ws"
+                                | "documents and settings"
+                        ) {
+                            system.push(p);
+                        } else {
+                            normal.push(p);
+                        }
+                    }
+                }
+                out.extend(userish);
+                out.extend(normal);
+                out.extend(system);
+            } else {
+                out.push(drive.clone());
             }
         }
-        // 其余固定盘（D:..Z:）也纳入；C 盘的用户数据已由 USERPROFILE 覆盖，避免重复扫 C:\
-        for letter in b'D'..=b'Z' {
-            let p = PathBuf::from(format!("{}:\\", letter as char));
-            if p.is_dir() {
-                roots.push(p);
-            }
-        }
+        return out;
     }
     #[cfg(not(windows))]
     {
         if let Ok(home) = std::env::var("HOME") {
             let p = PathBuf::from(home);
             if p.is_dir() {
-                roots.push(p);
+                return vec![p];
             }
         }
+        Vec::new()
     }
-    roots
 }
 
-fn scan_roots(roots: &[PathBuf]) -> (Vec<Entry>, bool) {
-    let mut entries: Vec<Entry> = Vec::new();
+/// 跳过符号链接/联接点/重解析点（防止目录环与重复遍历），其余目录一律纳入。
+#[cfg(windows)]
+fn is_reparse_or_link(ft: &std::fs::FileType, meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    if ft.is_symlink() {
+        return true;
+    }
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_or_link(ft: &std::fs::FileType, _meta: &std::fs::Metadata) -> bool {
+    ft.is_symlink()
+}
+
+fn publish(shared: &Arc<Mutex<Index>>, batch: &mut Vec<Entry>, first_flush: &mut bool, total: &mut usize) {
+    if batch.is_empty() {
+        return;
+    }
+    if let Ok(mut idx) = shared.lock() {
+        if *first_flush {
+            idx.entries.clear();
+            *first_flush = false;
+        }
+        *total += batch.len();
+        idx.entries.append(batch);
+    }
+}
+
+/// 扫描全部根目录并分批发布到共享索引；返回是否被 MAX_ENTRIES 截断。
+fn scan_and_publish(roots: &[PathBuf], shared: &Arc<Mutex<Index>>) -> bool {
+    let mut batch: Vec<Entry> = Vec::with_capacity(FLUSH_EVERY);
+    let mut first_flush = true;
+    let mut total = 0usize;
     let mut truncated = false;
     'roots: for root in roots {
         let mut stack: Vec<PathBuf> = vec![root.clone()];
         while let Some(dir) = stack.pop() {
-            // 防御：无权限/不存在的目录直接跳过
+            // 无权限/不存在的目录直接跳过
             let Ok(rd) = std::fs::read_dir(&dir) else { continue };
             for item in rd.flatten() {
                 let name_os = item.file_name();
                 let name = name_os.to_string_lossy();
                 let Ok(ft) = item.file_type() else { continue };
-                if ft.is_symlink() {
+                let Ok(meta) = item.metadata() else { continue };
+                if is_reparse_or_link(&ft, &meta) {
                     continue;
                 }
                 let path = item.path();
                 if ft.is_dir() {
-                    if should_skip_dir_name(&name) {
-                        continue;
-                    }
-                    if let Ok(meta) = item.metadata() {
-                        if is_hidden_or_system(&meta) {
-                            continue;
-                        }
-                    }
+                    let _ = name;
                     stack.push(path);
                 } else if ft.is_file() {
-                    let lower_name = name.to_lowercase();
-                    let ext = lower_name.rsplit_once('.').map(|(_, e)| e.to_string()).unwrap_or_default();
-                    if should_skip_file(&lower_name, &ext) && !lower_name.starts_with('.') {
-                        // 点开头的名字在 should_skip_file 内部已拦截；这里只拦截噪声扩展名
-                        continue;
-                    }
-                    if lower_name.starts_with('.') {
-                        continue;
-                    }
-                    let Ok(meta) = item.metadata() else { continue };
-                    if is_hidden_or_system(&meta) {
-                        continue;
-                    }
-                    let dir_str = path.parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-                    entries.push(Entry {
-                        path: path.to_string_lossy().to_string(),
-                        name: name.to_string(),
-                        name_lower: lower_name,
-                        dir_lower: dir_str.to_lowercase(),
-                        size: meta.len(),
-                        modified: metadata_ms(&meta),
-                        kind: if ext.is_empty() { "文件".to_string() } else { ext.to_uppercase() },
-                    });
-                    if entries.len() >= MAX_ENTRIES {
-                        truncated = true;
-                        break 'roots;
+                    let path_str = path.to_string_lossy().to_string();
+                    batch.push(Entry::new(path_str, meta.len(), metadata_ms(&meta)));
+                    if batch.len() >= FLUSH_EVERY {
+                        publish(shared, &mut batch, &mut first_flush, &mut total);
+                        if total >= MAX_ENTRIES {
+                            truncated = true;
+                            break 'roots;
+                        }
                     }
                 }
             }
         }
     }
-    (entries, truncated)
+    publish(shared, &mut batch, &mut first_flush, &mut total);
+    if total >= MAX_ENTRIES {
+        truncated = true;
+    }
+    truncated
 }
 
-/// 启动后台索引线程（幂等：只调用一次）。
+/// 启动后台索引线程（只调用一次）。
 pub fn start_indexer(state: FileSearchState) {
     let shared = state.shared;
     std::thread::Builder::new()
         .name("petra-file-index".into())
         .spawn(move || {
             let roots = collect_roots();
-            {
-                let mut idx = shared.lock().unwrap();
+            if let Ok(mut idx) = shared.lock() {
                 idx.roots = roots.iter().map(|p| p.to_string_lossy().to_string()).collect();
                 idx.building = true;
             }
             loop {
-                let (entries, truncated) = scan_roots(&roots);
+                let truncated = scan_and_publish(&roots, &shared);
                 {
-                    let mut idx = shared.lock().unwrap();
-                    idx.entries = entries;
+                    let Ok(mut idx) = shared.lock() else { return };
                     idx.truncated = truncated;
                     idx.building = false;
                     idx.ready = true;
+                    crate::log_line(&format!(
+                        "[filesearch] 索引完成：{} 条（{}，根目录 {} 个）",
+                        idx.entries.len(),
+                        if truncated { "已达上限" } else { "完整" },
+                        idx.roots.len()
+                    ));
                 }
-                crate::log_line(&format!(
-                    "[filesearch] 索引完成：{} 条（{}）",
-                    shared.lock().map(|i| i.entries.len()).unwrap_or(0),
-                    if truncated { "已截断" } else { "完整" }
-                ));
                 std::thread::sleep(RESCAN_EVERY);
                 if let Ok(mut idx) = shared.lock() {
                     idx.building = true;
@@ -290,6 +341,16 @@ fn edit_distance_leq(a: &[u8], b: &[u8], max_d: usize) -> bool {
     prev[m] <= max_d
 }
 
+/// 廉价预筛：拼写容错前先确认查询词的首、尾字节都在文件名里出现（排除大量明显无关的名字）
+fn edge_bytes_present(hay: &str, needle: &str) -> bool {
+    let h = hay.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return false;
+    }
+    h.contains(&n[0]) && h.contains(&n[n.len() - 1])
+}
+
 fn approx_contains(hay: &str, needle: &str, max_d: usize) -> bool {
     if !hay.is_ascii() || !needle.is_ascii() {
         return false;
@@ -314,59 +375,77 @@ fn approx_contains(hay: &str, needle: &str, max_d: usize) -> bool {
     false
 }
 
-fn score_entry(name: &str, dir_lower: &str, terms: &[String], compact: &str) -> Option<i32> {
+/// 第一层（快速通道）：只做子串包含判断。多词必须全部在文件名里命中，否则要求全部在目录路径里命中。
+fn score_contains(name: &str, dir_lower: &str, terms: &[String], compact: &str) -> Option<i32> {
     let mut score = 0i32;
     let mut all_in_name = true;
     for t in terms {
         if let Some(pos) = name.find(t.as_str()) {
             score += if pos == 0 { 60 } else { 40 };
-        } else if t.chars().count() >= 2 && is_subsequence(t, name) {
-            score += 12;
-        } else if t.is_ascii() && t.len() >= 4 && approx_contains(name, t, if t.len() >= 8 { 2 } else { 1 }) {
-            score += 8;
         } else {
             all_in_name = false;
             break;
         }
     }
     if !all_in_name {
-        // 文件名不匹配时，允许全部查询词都在所在目录路径里出现（低优先级）
         if terms.is_empty() || !terms.iter().all(|t| dir_lower.contains(t.as_str())) {
             return None;
         }
         score = 5;
     }
+    Some(score + name_bonus(name, compact))
+}
+
+/// 第二层（有歧义/稀疏时才跑）：子序列 + ASCII 拼写容错。
+fn score_fuzzy(name: &str, dir_lower: &str, terms: &[String], compact: &str) -> Option<i32> {
+    let mut score = 0i32;
+    for t in terms {
+        if let Some(pos) = name.find(t.as_str()) {
+            score += if pos == 0 { 60 } else { 40 };
+        } else if t.chars().count() >= 2 && is_subsequence(t, name) {
+            score += 12;
+        } else if t.is_ascii()
+            && t.len() >= 4
+            && edge_bytes_present(name, t)
+            && approx_contains(name, t, if t.len() >= 8 { 2 } else { 1 })
+        {
+            score += 8;
+        } else {
+            return None;
+        }
+    }
+    let _ = dir_lower; // 模糊层只匹配文件名，避免噪声
+    Some(score + name_bonus(name, compact))
+}
+
+fn name_bonus(name: &str, compact: &str) -> i32 {
+    let mut bonus = 0;
     if name == compact {
-        score += 200;
+        bonus += 200;
     } else if name.starts_with(compact) {
-        score += 80;
+        bonus += 80;
     } else if let Some(dot) = name.rfind('.') {
         if &name[..dot] == compact {
-            score += 120;
+            bonus += 120;
         }
     }
     if name.contains(compact) {
-        score += 15;
+        bonus += 15;
     }
-    Some(score)
+    bonus
 }
 
-fn search_index(entries: &[Entry], query: &str, limit: usize) -> Vec<FileHit> {
-    let compact: String = query.trim().to_lowercase();
-    if compact.is_empty() {
-        return Vec::new();
+fn split_name_dir(path: &str) -> (&str, &str) {
+    match path.rfind(|c| c == '\\' || c == '/') {
+        Some(i) => (&path[i + 1..], &path[..i]),
+        None => (path, ""),
     }
-    let terms: Vec<String> = compact.split_whitespace().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
-    let compact_nospace: String = terms.concat();
-    let mut scored: Vec<(i32, usize)> = Vec::new();
-    for (i, e) in entries.iter().enumerate() {
-        if let Some(score) = score_entry(&e.name_lower, &e.dir_lower, &terms, &compact_nospace) {
-            scored.push((score, i));
-        }
-    }
+}
+
+fn finish_hits(mut scored: Vec<(i32, usize)>, entries: &[Entry], limit: usize) -> Vec<FileHit> {
     scored.sort_by(|a, b| {
         b.0.cmp(&a.0)
-            .then_with(|| entries[a.1].name_lower.len().cmp(&entries[b.1].name_lower.len()))
+            .then_with(|| entries[a.1].name_lower().len().cmp(&entries[b.1].name_lower().len()))
             .then_with(|| entries[b.1].modified.cmp(&entries[a.1].modified))
     });
     scored
@@ -374,17 +453,63 @@ fn search_index(entries: &[Entry], query: &str, limit: usize) -> Vec<FileHit> {
         .take(limit.clamp(1, 50))
         .map(|(_, i)| {
             let e = &entries[i];
-            let dir = e.path.rfind('\\').or_else(|| e.path.rfind('/')).map(|p| e.path[..p].to_string()).unwrap_or_default();
+            let (name, dir) = split_name_dir(&e.path);
+            let kind = name
+                .rsplit_once('.')
+                .map(|(_, ext)| ext.to_uppercase())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "文件".to_string());
             FileHit {
                 path: e.path.clone(),
-                name: e.name.clone(),
-                dir,
+                name: name.to_string(),
+                dir: dir.to_string(),
                 size: e.size,
                 modified: e.modified,
-                kind: e.kind.clone(),
+                kind,
             }
         })
         .collect()
+}
+
+fn search_index(entries: &[Entry], query: &str, limit: usize) -> Vec<FileHit> {
+    let compact: String = query.trim().to_lowercase();
+    if compact.is_empty() {
+        return Vec::new();
+    }
+    let limit = limit.clamp(1, 50);
+    let terms: Vec<String> = compact.split_whitespace().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
+    let compact_nospace: String = terms.concat();
+
+    // 第一层：快速子串匹配（绝大多数查询在这里就能拿到足够结果，不再做昂贵的模糊扫描）
+    let mut scored: Vec<(i32, usize)> = Vec::new();
+    for (i, e) in entries.iter().enumerate() {
+        if let Some(sc) = score_contains(e.name_lower(), e.dir_lower(), &terms, &compact_nospace) {
+            // 常见短词（如 "a"）可能命中几十万条：只保留分数较高的或前 5 万条，避免排序爆内存
+            if sc >= 40 || scored.len() < 50_000 {
+                scored.push((sc, i));
+            }
+        }
+    }
+    if scored.len() >= limit {
+        return finish_hits(scored, entries, limit);
+    }
+
+    // 第二层：拼写容错 / 子序列（仅当严格匹配不足 limit 条时）
+    let mut seen: std::collections::HashSet<usize> = scored.iter().map(|(_, i)| *i).collect();
+    for (i, e) in entries.iter().enumerate() {
+        if seen.contains(&i) {
+            continue;
+        }
+        if let Some(sc) = score_fuzzy(e.name_lower(), e.dir_lower(), &terms, &compact_nospace) {
+            scored.push((sc, i));
+            seen.insert(i);
+            // 已经凑够候选就不必继续全量扫描；索引靠前的条目（用户目录优先）先被看到
+            if scored.len() >= limit {
+                break;
+            }
+        }
+    }
+    finish_hits(scored, entries, limit)
 }
 
 /// 搜索本地文件索引（纯文件名/路径匹配）。返回给前端展示用；不包含文件内容。
@@ -443,26 +568,27 @@ pub fn reveal_path(path: String) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    fn mk(name: &str, dir: &str) -> Entry {
-        Entry {
-            path: format!("{dir}\\{name}"),
-            name: name.to_string(),
-            name_lower: name.to_lowercase(),
-            dir_lower: dir.to_lowercase(),
-            size: 10,
-            modified: 1,
-            kind: "文件".into(),
-        }
+    fn mk(path: &str) -> Entry {
+        Entry::new(path.to_string(), 10, 1)
+    }
+
+    #[test]
+    fn entry_slices_name_and_dir() {
+        let e = mk(r"C:\Work\Project\Report.PDF");
+        assert_eq!(e.name_lower(), "report.pdf");
+        assert_eq!(e.dir_lower(), r"c:\work\project");
+        let f = mk("C:\\Report\\notes.txt");
+        assert_eq!(f.dir_lower(), r"c:\report");
     }
 
     #[test]
     fn search_ranks_exact_and_prefix_first() {
         let entries = vec![
-            mk("report.docx", r"C:\work"),
-            mk("report-final.pdf", r"C:\work"),
-            mk("my_report_2025.txt", r"C:\work"),
-            mk("notes.md", r"C:\report-backup"),
-            mk("unrelated.txt", r"C:\tmp"),
+            mk(r"C:\work\report.docx"),
+            mk(r"C:\work\report-final.pdf"),
+            mk(r"C:\work\my_report_2025.txt"),
+            mk(r"C:\report-backup\notes.md"),
+            mk(r"C:\tmp\unrelated.txt"),
         ];
         let hits = search_index(&entries, "report", 10);
         let names: Vec<&str> = hits.iter().map(|h| h.name.as_str()).collect();
@@ -475,52 +601,73 @@ mod tests {
     #[test]
     fn search_handles_multi_terms_and_fuzzy() {
         let entries = vec![
-            mk("高等数学作业第三章.pdf", r"C:\学习"),
-            mk("高数笔记.txt", r"C:\学习"),
-            mk("gaoshu-final.pdf", r"C:\study"),
-            mk("readme.md", r"C:\proj"),
+            mk(r"C:\学习\高等数学作业第三章.pdf"),
+            mk(r"C:\学习\高数笔记.txt"),
+            mk(r"C:\study\gaoshu-final.pdf"),
+            mk(r"C:\proj\readme.md"),
         ];
-        // 多词：全部要在文件名里命中
         let hits = search_index(&entries, "作业 pdf", 10);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].name, "高等数学作业第三章.pdf");
-        // 中文子序列（高…数）
         let hits = search_index(&entries, "高数", 10);
         assert_eq!(hits[0].name, "高数笔记.txt");
-        // 拼写容错（1 个字符错）
         let hits = search_index(&entries, "raedme", 10);
         assert!(hits.iter().any(|h| h.name == "readme.md"), "拼写错误一个字符应能找回");
     }
 
     #[test]
-    fn scan_skips_noise_dirs_and_temp_files() {
+    fn search_returns_empty_for_blank_or_no_match() {
+        let entries = vec![mk(r"C:\x\a.txt")];
+        assert!(search_index(&entries, "", 10).is_empty());
+        assert!(search_index(&entries, "   ", 10).is_empty());
+        assert!(search_index(&entries, "zzzzzz", 10).is_empty());
+    }
+
+    #[test]
+    fn scan_includes_hidden_dirs_node_modules_and_cache_files() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("build-tmp")
             .join(format!("filesearch_test_{}", std::process::id()));
         let sub = root.join("资料").join("作业");
         std::fs::create_dir_all(sub.join("node_modules")).unwrap();
         std::fs::create_dir_all(root.join(".hidden")).unwrap();
+        std::fs::create_dir_all(root.join("AppData").join("Local")).unwrap();
         std::fs::write(sub.join("高等数学第三章.pdf"), b"x").unwrap();
         std::fs::write(sub.join("scratch.tmp"), b"x").unwrap();
         std::fs::write(sub.join("node_modules").join("index.js"), b"x").unwrap();
         std::fs::write(root.join(".hidden").join("secret.txt"), b"x").unwrap();
-        std::fs::write(root.join(".dotfile"), b"x").unwrap();
-        let (entries, truncated) = scan_roots(&[root.clone()]);
+        std::fs::write(root.join("AppData").join("Local").join("cache.dat"), b"x").unwrap();
+
+        let shared = Arc::new(Mutex::new(Index::default()));
+        let truncated = scan_and_publish(&[root.clone()], &shared);
         assert!(!truncated);
-        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
-        assert!(names.contains(&"高等数学第三章.pdf"), "正常文件应被索引: {names:?}");
-        assert!(!names.contains(&"scratch.tmp"), "噪声扩展名应跳过");
-        assert!(!names.contains(&"index.js"), "node_modules 应跳过");
-        assert!(!names.contains(&"secret.txt"), "点开头目录（隐私目录）应跳过");
-        assert!(!names.contains(&".dotfile"), "隐藏文件应跳过");
+        let idx = shared.lock().unwrap();
+        let names: Vec<&str> = idx.entries.iter().map(|e| e.name_lower()).collect();
+        for want in [
+            "高等数学第三章.pdf",
+            "scratch.tmp",
+            "index.js",
+            "secret.txt",
+            "cache.dat",
+        ] {
+            assert!(names.contains(&want), "应索引 {want}: {names:?}");
+        }
+        drop(idx);
         std::fs::remove_dir_all(&root).ok();
     }
-
+    /// 手动基准：cargo test --lib bench_full_scan -- --ignored --nocapture
     #[test]
-    fn search_returns_empty_for_blank_or_no_match() {
-        let entries = vec![mk("a.txt", r"C:\x")];
-        assert!(search_index(&entries, "", 10).is_empty());
-        assert!(search_index(&entries, "   ", 10).is_empty());
-        assert!(search_index(&entries, "zzzzzz", 10).is_empty());
+    #[ignore]
+    fn bench_full_scan() {
+        let roots = collect_roots();
+        let shared = Arc::new(Mutex::new(Index::default()));
+        let t = std::time::Instant::now();
+        let truncated = scan_and_publish(&roots, &shared);
+        let idx = shared.lock().unwrap();
+        println!("roots={:?} entries={} truncated={} elapsed={:?}", roots, idx.entries.len(), truncated, t.elapsed());
+        let t2 = std::time::Instant::now();
+        let hits = search_index(&idx.entries, "report", 12);
+        println!("search 'report' -> {} hits in {:?}; first={:?}", hits.len(), t2.elapsed(), hits.first().map(|h| h.path.clone()));
     }
+
 }
