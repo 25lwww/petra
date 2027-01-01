@@ -28,7 +28,6 @@ import { normalizeShortcutKey, buildAccelerator } from "./ui/hotkeyFormat";
 import { WIN, currentLogicalPos, isWindowPosOnScreen, centerOfPrimaryMonitor } from "./ui/windowPlacement";
 import { openSettingsPanel, closeSettingsPanel } from "./ui/SettingsPanel";
 import { startFullscreenWatcher, isFullscreenNow } from "./utils/fullscreen";
-import { loadFeatureSettings } from "./features/settings/FeatureSettings";
 import { autoHidePet, autoShowPet, isPetManuallyHidden } from "./utils/petVisibility";
 import { trackEvent, incrementInteractionCount, trackAppUse, trackMusic } from "./features/diary/DiaryEventTracker";
 import { checkAndGenerateDiary, takeDiaryStorageWarning, loadDiaries } from "./features/diary/DiaryManager";
@@ -207,7 +206,7 @@ function playReminderSound() {
 /** 模型头顶大 toast（2 秒消失；点击/关闭可提前取消） */
 function showBigReminder(text: string) {
   // 全屏游戏/视频：只响提示音，绝不弹居中面板
-  if (isFullscreenNow() && loadFeatureSettings().fullscreen.dndOnlySound) {
+  if (isFullscreenNow() && loadSettings().fullscreen.dndOnlySound) {
     playReminderSound();
     return;
   }
@@ -1876,8 +1875,10 @@ async function boot() {
   // 窗口化工作时保持置顶；全屏退出后自动恢复。
   // 手动隐藏（托盘收起/右键“隐藏”）优先级最高：自动显示由 Rust 侧拒绝，
   // 直到用户再次手动显示。fullscreen.ts 内部对采样做了防抖，避免状态抖动反复显隐。
+  // 三项开关存放在控制面板「外观 → 行为」（settings.fullscreen），改完立即经 applyFullscreenNow 生效。
   let petHiddenByFullscreen = false;
   let fullscreenNow = false;
+  let reducedByFullscreen = false;
   const restoreAfterFullscreen = () => {
     void autoShowPet().then((shown) => {
       if (shown) {
@@ -1885,30 +1886,42 @@ async function boot() {
       }
     });
   };
+  const enterReducedMode = () => {
+    if (reducedByFullscreen) return;
+    reducedByFullscreen = true;
+    setTickerFps(4);
+    engine?.suspend(24 * 60 * 60 * 1000);
+    closeAssistant();
+    clearBubbles();
+    ttsPlayer.stop();
+    stopMusicLyrics();
+    stopHourlyChime();
+  };
+  const leaveReducedMode = () => {
+    if (!reducedByFullscreen) return;
+    reducedByFullscreen = false;
+    setTickerFps(30);
+    engine?.suspend(0);
+    if (settings.musicLyrics) startMusicLyrics();
+    if (settings.hourlyChime) startHourlyChime(onHourlyChime, chimeOptions());
+  };
+  const requestFullscreenHide = () => {
+    void autoHidePet().then((hid) => {
+      if (!hid) return;
+      // 极端竞态：隐藏的 IPC 还没回来，全屏状态已经切回窗口模式 → 立即恢复
+      if (fullscreenNow) {
+        petHiddenByFullscreen = true;
+      } else {
+        restoreAfterFullscreen();
+      }
+    });
+  };
   startFullscreenWatcher((fullscreen) => {
     fullscreenNow = fullscreen;
-    const feature = loadFeatureSettings().fullscreen;
+    const feature = loadSettings().fullscreen;
     if (fullscreen) {
-      if (feature.autoHide) {
-        void autoHidePet().then((hid) => {
-          if (!hid) return;
-          // 极端竞态：隐藏的 IPC 还没回来，全屏状态已经切回窗口模式 → 立即恢复
-          if (fullscreenNow) {
-            petHiddenByFullscreen = true;
-          } else {
-            restoreAfterFullscreen();
-          }
-        });
-      }
-      if (feature.reduceResources) {
-        setTickerFps(4);
-        engine?.suspend(24 * 60 * 60 * 1000);
-        closeAssistant();
-        clearBubbles();
-        ttsPlayer.stop();
-        stopMusicLyrics();
-        stopHourlyChime();
-      }
+      if (feature.autoHide) requestFullscreenHide();
+      if (feature.reduceResources) enterReducedMode();
       return;
     }
     if (petHiddenByFullscreen) {
@@ -1916,13 +1929,21 @@ async function boot() {
       // 用户可能在全屏期间手动隐藏过：autoShowPet 会返回 false，此时绝不恢复显示
       restoreAfterFullscreen();
     }
-    if (feature.reduceResources) {
-      setTickerFps(30);
-      engine?.suspend(0);
-      if (settings.musicLyrics) startMusicLyrics();
-      if (settings.hourlyChime) startHourlyChime(onHourlyChime, chimeOptions());
-    }
+    leaveReducedMode();
   });
+
+  // 控制面板改了「全屏应用」三项：当前正处于全屏时也要立即生效，不等下一次状态切换
+  applyFullscreenNow = () => {
+    const feature = loadSettings().fullscreen;
+    if (!fullscreenNow) return;
+    if (feature.reduceResources) enterReducedMode();
+    else leaveReducedMode();
+    if (feature.autoHide) requestFullscreenHide();
+    else if (petHiddenByFullscreen) {
+      petHiddenByFullscreen = false;
+      restoreAfterFullscreen();
+    }
+  };
 
   // 左键：按住可拖动桌宠；轻点（<6px 未拖）算"摸头"反应或打开小助手。
   // 非待机：拖动走 Rust 原生跟随线程（GetCursorPos → SetWindowPos，8ms，零每帧 IPC）。
@@ -4316,6 +4337,9 @@ function deepAssign(target: Record<string, unknown>, patch: Record<string, unkno
  * 绝大多数设置是「用的时候现读」，改完自动生效；少数需要立刻作用到引擎/播放器上的，
  * 在这里逐条走原来的入口（复用已有函数，避免面板长出一条平行的第二套逻辑）。
  */
+/** boot() 里赋值：控制面板切换「全屏应用」三项时立即应用（当前全屏中也立刻生效） */
+let applyFullscreenNow: (() => void) | null = null;
+
 async function applyPanelPatch(patch: Record<string, unknown>): Promise<void> {
   const changed = new Set(Object.keys(patch ?? {}));
   if (!changed.size) return;
@@ -4368,6 +4392,7 @@ async function applyPanelPatch(patch: Record<string, unknown>): Promise<void> {
     void invoke("set_pet_tracking", { enabled: settings.mouseTrack }).catch(() => {});
   }
   if (changed.has("idleMode")) await applyIdleState();
+  if (changed.has("fullscreen")) applyFullscreenNow?.();
   if (changed.has("audioEnabled")) {
     void invoke("set_audio_enabled", { enabled: settings.audioEnabled }).catch(() => {});
   }

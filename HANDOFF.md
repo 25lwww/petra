@@ -81,12 +81,18 @@ updater endpoint 保留 0.4.0 的真实地址，不再使用百度占位。
 ### 商店 / 设置 / 数据 / 语音
 
 - 商品名称/价格/台词/冷却，购买记录
-- 温柔/标准/严格三档 + 高级覆盖；数据导出/导入/定时自动保存
+- 温柔/标准/严格三档 + 高级覆盖
+- 备份：在「人升系统 → 设置 → 备份」用 Windows 原生文件夹选择框（Rust `pick_backup_folder`）指定备份文件夹（`FeatureSettings.autoSave.backupDir`）；手动导出与定时自动保存都经 `write_text_to_dir` 写入该文件夹，不再写桌面；未选择文件夹时不写文件
 - TTS 朗读提醒/完成台词/早晚简报（依赖 Petra 语音输出配置）
 - 左键快加面板 `near`，右键面板 `avoid`（宽度优先）
 - 删除/导入确认框居中
 
 ### 全屏 / 性能 / 置顶（含本次 bug 修复）
+
+> 全屏三项开关（自动隐藏 / 只响提示音 / 降低资源占用）现在保存在 Petra 主设置 `settings.fullscreen`
+> （`src/utils/settings.ts`），控制面板「外观 → 行为」里有三个开关（panel/index.html 的 SECTIONS.look.行为）；
+> 改动经 `/api/settings` → `applyPanelPatch` → `applyFullscreenNow()` 立即生效（正在全屏时也立即应用）。
+> 人升系统设置（`FeatureSettings`）里已移除 fullscreen 字段与「全屏应用」卡片，相关读取统一改为 `loadSettings().fullscreen`。
 
 - Rust `foreground_fullscreen`：前台窗口 + 显示器矩形判断全屏，排除最大化/桌面/任务栏
 - 1.5s 轮询 + **连续两次采样一致才切换**（`fullscreenGate.ts`），避免 alt-tab/切换动画抖动导致反复显隐

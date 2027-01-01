@@ -1,6 +1,7 @@
+import { invoke } from "@tauri-apps/api/core";
 import { toast } from "../../ui/Toast";
 import { confirmDialog } from "../../ui/ConfirmDialog";
-import { configureAutoSave, exportBackupNow } from "../data/AutoSave";
+import { configureAutoSave, currentBackupDir, exportBackupNow } from "../data/AutoSave";
 import { importAll } from "../data/DataTransfer";
 import {
   applyPreset,
@@ -69,6 +70,37 @@ function select(options: Array<[string, string]>, value: string): HTMLSelectElem
 
 function styleLabel(style: CompanionStyle): string {
   return style === "gentle" ? "温柔" : style === "standard" ? "标准" : "严格";
+}
+
+/** 弹出 Windows 文件夹选择框（Rust 侧 FolderBrowserDialog）；取消返回 null */
+async function pickBackupFolder(): Promise<string | null> {
+  try {
+    const dir = await invoke<string | null>("pick_backup_folder", { current: currentBackupDir() || null });
+    return dir && dir.trim() ? dir.trim() : null;
+  } catch (e) {
+    toast(`打开文件夹选择框失败：${e instanceof Error ? e.message : String(e)}`, "warn");
+    return null;
+  }
+}
+
+/** 保存选中的备份文件夹（立即落盘并重启定时器） */
+function saveBackupDir(dir: string): void {
+  const next = loadFeatureSettings();
+  next.autoSave = { ...next.autoSave, backupDir: dir };
+  saveFeatureSettings(next);
+  configureAutoSave();
+  toast(`备份文件夹已设为：${dir}`);
+  paint();
+}
+
+/** 手动导出：还没选文件夹时先弹选择框，选好后直接导出到该文件夹 */
+async function exportToBackupFolder(): Promise<string | null> {
+  if (!currentBackupDir()) {
+    const dir = await pickBackupFolder();
+    if (!dir) return null;
+    saveBackupDir(dir);
+  }
+  return exportBackupNow();
 }
 
 function paint(): void {
@@ -172,22 +204,35 @@ function paint(): void {
   );
   root.appendChild(lineCard);
 
-  // 数据
+  // 数据（备份）
   const dataCard = el("div", "st-card");
   dataCard.append(el("div", "st-card-title", "备份"));
+  const dirRow = el("div", "st-dir-row");
+  const dirEl = el("div", "st-dir-path", s.autoSave.backupDir?.trim() || "尚未选择备份文件夹");
+  dirEl.title = s.autoSave.backupDir || "";
+  const pickBtn = el("button", "st-data-btn", "选择文件夹…");
+  pickBtn.type = "button";
+  pickBtn.addEventListener("click", () => {
+    void pickBackupFolder().then((dir) => {
+      if (dir) saveBackupDir(dir);
+    });
+  });
+  dirRow.append(dirEl, pickBtn);
+  dataCard.appendChild(dirRow);
+
   const autoOn = checkbox(s.autoSave.enabled);
   const autoRow = el("label", "st-inline");
-  autoRow.append(autoOn, el("span", "", "定时自动保存到桌面"));
+  autoRow.append(autoOn, el("span", "", "定时自动保存到备份文件夹"));
   const autoInterval = num(s.autoSave.intervalMinutes, 5, 240);
   dataCard.append(autoRow, field("自动保存间隔（分钟）", autoInterval));
 
   const dataBtns = el("div", "st-data-btns");
-  const exportBtn = el("button", "st-data-btn", "导出数据");
+  const exportBtn = el("button", "st-data-btn", "手动导出");
   exportBtn.type = "button";
   exportBtn.addEventListener("click", () => {
-    void exportBackupNow().then((path) => {
-      if (path) toast(`已导出到桌面：${path}`);
-      else toast("导出失败，请查看日志", "warn");
+    void exportToBackupFolder().then((path) => {
+      if (path) toast(`已导出到：${path}`);
+      else toast("未导出：请选择备份文件夹后重试", "warn");
     });
   });
   const importBtn = el("button", "st-data-btn", "导入数据");
@@ -221,27 +266,9 @@ function paint(): void {
   dataBtns.append(exportBtn, importBtn, fileInput);
   dataCard.appendChild(dataBtns);
   dataCard.appendChild(
-    el("div", "st-hint", "备份包含待办/商店/进度/设置，不含 API Key。自动保存会写桌面的 petra-autosave.json。"),
+    el("div", "st-hint", "备份包含待办/商店/进度/设置，不含 API Key。手动导出与定时保存都会写入选定的备份文件夹（定时保存文件名 petra-autosave.json）。"),
   );
   root.appendChild(dataCard);
-
-  // 全屏应用
-  const fullCard = el("div", "st-card");
-  fullCard.append(el("div", "st-card-title", "全屏应用"));
-  const autoHide = checkbox(s.fullscreen.autoHide);
-  const dndOnlySound = checkbox(s.fullscreen.dndOnlySound);
-  const reduceResources = checkbox(s.fullscreen.reduceResources);
-  const autoHideRow = el("label", "st-inline");
-  autoHideRow.append(autoHide, el("span", "", "全屏游戏/视频时自动隐藏桌宠"));
-  const dndRow = el("label", "st-inline");
-  dndRow.append(dndOnlySound, el("span", "", "全屏时待办只响提示音，不弹大气泡/系统通知"));
-  const reduceRow = el("label", "st-inline");
-  reduceRow.append(reduceResources, el("span", "", "全屏时暂停漫游/主动问候/歌词，降低帧率"));
-  fullCard.append(autoHideRow, dndRow, reduceRow);
-  fullCard.appendChild(
-    el("div", "st-hint", "窗口化工作时桌宠保持置顶；全屏应用退出后自动恢复。"),
-  );
-  root.appendChild(fullCard);
 
   const save = el("button", "st-save", "保存高级设置");
   save.type = "button";
@@ -268,17 +295,17 @@ function paint(): void {
       autoSave: {
         enabled: autoOn.checked,
         intervalMinutes: Math.max(5, Math.min(240, Number(autoInterval.value) || 30)),
-      },
-      fullscreen: {
-        autoHide: autoHide.checked,
-        dndOnlySound: dndOnlySound.checked,
-        reduceResources: reduceResources.checked,
+        backupDir: s.autoSave.backupDir || "",
       },
       infiniteRewardMultiplier: Math.max(0.1, Math.min(1, Number(mult.value) || 0.3)),
     };
     saveFeatureSettings(next);
     configureAutoSave();
-    toast("设置已保存，下一次提醒生效");
+    if (next.autoSave.enabled && !next.autoSave.backupDir.trim()) {
+      toast("设置已保存；开启定时保存前请先选择备份文件夹", "warn");
+    } else {
+      toast("设置已保存，下一次提醒生效");
+    }
     paint();
   });
   root.appendChild(save);

@@ -2140,6 +2140,77 @@ fn export_text_to_desktop(file_name: String, text: String) -> Result<String, Str
     Ok(path.to_string_lossy().to_string())
 }
 
+/// 弹出 Windows 原生文件夹选择框（FolderBrowserDialog），返回所选文件夹；取消返回 None。
+/// 只用于「人升系统 → 设置 → 备份」的备份文件夹选择。
+#[cfg(windows)]
+#[tauri::command]
+fn pick_backup_folder(current: Option<String>) -> Result<Option<String>, String> {
+    let script = r#"Add-Type -AssemblyName System.Windows.Forms
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+$dlg.Description = '选择 Petra 备份文件夹'
+$dlg.ShowNewFolderButton = $true
+$cur = $env:PETRA_PICK_CURRENT
+if ($cur -and (Test-Path -LiteralPath $cur -PathType Container)) { $dlg.SelectedPath = $cur }
+$r = $dlg.ShowDialog()
+if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dlg.SelectedPath) }
+"#;
+    let output = hidden_command("powershell")
+        .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", script])
+        .env("PETRA_PICK_CURRENT", current.unwrap_or_default())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("无法打开文件夹选择框：{e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "文件夹选择框异常退出：{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let text = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .trim_start_matches('\u{feff}')
+        .trim()
+        .to_string();
+    Ok(if text.is_empty() { None } else { Some(text) })
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+fn pick_backup_folder(_current: Option<String>) -> Result<Option<String>, String> {
+    Err("当前平台不支持系统文件夹选择框".into())
+}
+
+/// 把文本写入指定的备份文件夹（只取文件名部分，过滤路径分隔符），返回完整路径。
+/// 手动导出与定时自动保存都走这里；目标文件夹不存在时会尝试创建。
+#[tauri::command]
+fn write_text_to_dir(dir: String, file_name: String, text: String) -> Result<String, String> {
+    let dir = dir.trim();
+    if dir.is_empty() {
+        return Err("还没有选择备份文件夹".into());
+    }
+    let dir_path = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir_path).map_err(|e| format!("无法创建备份文件夹：{e}"))?;
+    if !dir_path.is_dir() {
+        return Err(format!("备份路径不是文件夹：{dir}"));
+    }
+    let mut safe: String = file_name
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+        .take(80)
+        .collect();
+    safe = safe.trim().to_string();
+    if safe.is_empty() || safe.starts_with('.') || safe == "." || safe == ".." {
+        safe = format!("petra-backup-{}.json", chrono_now());
+    }
+    let path = dir_path.join(&safe);
+    std::fs::write(&path, text).map_err(|e| format!("写入失败: {e}"))?;
+    log_line(&format!("写入备份: {}", path.display()));
+    Ok(path.to_string_lossy().to_string())
+}
+
 /// 导出反馈文本到桌面文件（含用户描述 + 环境信息 + 本次启动日志），返回文件路径。
 #[tauri::command]
 fn export_feedback(app: AppHandle, message: String) -> Result<String, String> {
@@ -5754,7 +5825,7 @@ pub fn run() {
             trash_files, work_area_at, cursor_pos, hide_pet, set_topmost, is_topmost, show_pet,
             auto_hide_pet, auto_show_pet, is_pet_manually_hidden, foreground_fullscreen,
             quit_app, restart_app, debug_mark, debug_panic_test, debug_log_error, debug_log_warn, app_heartbeat, read_file_bytes, save_psd,
-            export_text_to_desktop,
+            export_text_to_desktop, pick_backup_folder, write_text_to_dir,
             read_psd, list_models, read_model_manifest, read_builtin_psd,
             model_resource_path, delete_imported_model, set_audio_enabled,
             set_pet_target, set_pet_target_speed, set_pet_tracking, clear_pet_target,
@@ -6006,6 +6077,25 @@ mod tests {
         assert!(outside.exists(), "外部文件不应被删除");
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_file(&outside).ok();
+    }
+
+    /// 备份写入：只写入指定文件夹内部，文件名里的路径成分被剥掉；空目录被拒绝。
+    #[test]
+    fn backup_writer_stays_inside_chosen_folder() {
+        // 系统 TEMP 在本机受限，用仓库内 build-tmp（已被 .gitignore 忽略）
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("build-tmp")
+            .join(format!("petra_backup_test_{}", std::process::id()));
+        let text = "{\"app\":\"petra\"}".to_string();
+        let p = write_text_to_dir(dir.to_string_lossy().to_string(), "sub/evil.json".to_string(), text.clone()).unwrap();
+        let pb = std::path::PathBuf::from(&p);
+        assert_eq!(pb.parent().unwrap(), dir.as_path(), "只能写进用户选择的备份文件夹");
+        assert_eq!(std::fs::read_to_string(&pb).unwrap(), text);
+        // 纯点点文件名会被替换成默认名，仍落在同一文件夹；不允许写到上一级
+        let p2 = write_text_to_dir(dir.to_string_lossy().to_string(), "..".to_string(), "x".to_string()).unwrap();
+        assert_eq!(std::path::PathBuf::from(&p2).parent().unwrap(), dir.as_path());
+        assert!(write_text_to_dir("   ".to_string(), "x.json".to_string(), "x".to_string()).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
 }

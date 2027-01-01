@@ -4,6 +4,7 @@ import { sayPetLine } from "../../assistant/AssistantPanel";
 import { toast } from "../../ui/Toast";
 import { ttsPlayer } from "../../tts/TTSPlayer";
 import { isFullscreenNow } from "../../utils/fullscreen";
+import { loadSettings } from "../../utils/settings";
 import { trackEvent } from "../diary/DiaryEventTracker";
 import { calcPenalty } from "../progress/Rewards";
 import { addAffection } from "../progress/ProgressStore";
@@ -56,7 +57,7 @@ export function registerTodoFeature(): void {
         isQuietHours,
         onDue: (todo, kind) => {
           const s = loadFeatureSettings();
-          if (isFullscreenNow() && s.fullscreen.dndOnlySound) {
+          if (isFullscreenNow() && loadSettings().fullscreen.dndOnlySound) {
             // 全屏游戏/视频：只在到期/催促时响提示音，不弹气泡、不发系统通知
             if (kind === "due" || kind === "escalate") {
               document.dispatchEvent(new CustomEvent("reminder-sound"));
@@ -91,7 +92,7 @@ export function registerTodoFeature(): void {
           console.info(`[todo] overdue: ${todo.title}`);
         },
         onSummary: (count) => {
-          if (isFullscreenNow() && loadFeatureSettings().fullscreen.dndOnlySound) return;
+          if (isFullscreenNow() && loadSettings().fullscreen.dndOnlySound) return;
           const message = `免打扰结束啦，期间有 ${count} 条待办到期，今天补上好不好？`;
           sayPetLine(message);
           if (loadFeatureSettings().reminders.tts) ttsPlayer.speak(message);

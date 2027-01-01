@@ -219,6 +219,15 @@ export interface Settings {
   activity: ActivityLevel;
   mouseTrack: boolean;
   idleMode: boolean;
+  /** 全屏应用（游戏/视频）时的行为；在控制面板「外观 → 行为」里设置，改完立即生效 */
+  fullscreen: {
+    /** 全屏应用时自动隐藏桌宠 */
+    autoHide: boolean;
+    /** 全屏时待办只响提示音，不弹大气泡/居中提醒/系统通知 */
+    dndOnlySound: boolean;
+    /** 全屏时暂停漫游、主动问候、歌词/整点播报，降低帧率 */
+    reduceResources: boolean;
+  };
   modelScale: number;
   /** 每个模型单独记录的大小（key = 模型名，用户调整过才记录） */
   modelScales: Record<string, number>;
@@ -397,6 +406,7 @@ const DEFAULTS: Settings = {
   activity: "low",
   mouseTrack: false,
   idleMode: false,
+  fullscreen: { autoHide: true, dndOnlySound: true, reduceResources: true },
   modelScale: 1,
   modelScales: {},
   weatherCity: "",
@@ -599,6 +609,7 @@ export function loadSettings(): Settings {
         enhanced: (parsed.tts?.enhanced ?? parsed.tts?.expressive ?? false) === true,
       },
       asr: { ...DEFAULTS.asr, ...(parsed.asr ?? {}) },
+      fullscreen: { ...DEFAULTS.fullscreen, ...(parsed.fullscreen ?? {}) },
     };
     hydrateTtsVoiceProfiles(s);
     // 一次性迁移：老存档的 cloudFirst/denoise=true 是旧代码默认值（不是用户选的），

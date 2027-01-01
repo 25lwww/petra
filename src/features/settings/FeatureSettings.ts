@@ -1,5 +1,6 @@
 /**
  * 功能设置：风格预设 + 高级覆盖 + 免打扰 + 激励语/升级台词模式 + 自动保存。
+ * 注：全屏应用策略已迁到 Petra 主设置（控制面板「外观 → 行为」→ settings.fullscreen）。
  */
 
 import { loadJson, saveJson } from "../shared/storage";
@@ -25,14 +26,11 @@ export interface FeatureSettings {
   encouragement: { mode: LineMode };
   levelUp: { mode: LineMode };
   infiniteRewardMultiplier: number;
-  autoSave: { enabled: boolean; intervalMinutes: number };
-  fullscreen: {
-    /** 全屏应用时自动隐藏桌宠 */
-    autoHide: boolean;
-    /** 全屏时待办只响提示音，不弹大气泡/系统通知 */
-    dndOnlySound: boolean;
-    /** 全屏时暂停漫游、主动问候、歌词/整点播报，降低帧率 */
-    reduceResources: boolean;
+  autoSave: {
+    enabled: boolean;
+    intervalMinutes: number;
+    /** 备份文件夹（手动导出与定时保存都写到这里）；为空表示还没选 */
+    backupDir: string;
   };
 }
 
@@ -55,8 +53,7 @@ export function preset(style: CompanionStyle): FeatureSettings {
     encouragement: { mode: "template" },
     levelUp: { mode: "template" },
     infiniteRewardMultiplier: 0.3,
-    autoSave: { enabled: false, intervalMinutes: 30 },
-    fullscreen: { autoHide: true, dndOnlySound: true, reduceResources: true },
+    autoSave: { enabled: false, intervalMinutes: 30, backupDir: "" },
   };
   if (style === "standard") {
     base.reminders = {
@@ -101,7 +98,6 @@ function normalize(raw: Partial<FeatureSettings> | null | undefined): FeatureSet
     encouragement: { ...base.encouragement, ...(src.encouragement ?? {}) },
     levelUp: { ...base.levelUp, ...(src.levelUp ?? {}) },
     autoSave: { ...base.autoSave, ...(src.autoSave ?? {}) },
-    fullscreen: { ...base.fullscreen, ...(src.fullscreen ?? {}) },
   };
 }
 
@@ -126,9 +122,8 @@ export function importFeatureSettings(raw: unknown): FeatureSettings {
 export function applyPreset(style: CompanionStyle): FeatureSettings {
   const current = loadFeatureSettings();
   const next = preset(style);
-  // 自动保存/全屏策略是用户自己的选择，不要被风格切换重置
+  // 自动保存（含备份文件夹）是用户自己的选择，不要被风格切换重置
   next.autoSave = current.autoSave;
-  next.fullscreen = current.fullscreen;
   saveFeatureSettings(next);
   return next;
 }
