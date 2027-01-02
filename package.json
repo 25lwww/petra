@@ -1,7 +1,7 @@
 {
   "name": "petra",
   "private": true,
-  "version": "0.4.7",
+  "version": "0.4.8",
   "type": "module",
   "scripts": {
     "test:chat-history": "tsc src/assistant/ChatHistory.ts --rootDir src --outDir tests/build --module commonjs --target ES2020 --skipLibCheck --moduleResolution node && node tests/chat-history.test.js",
@@ -63,6 +63,7 @@
     "test:anchor": "tsc src/utils/settings.ts --rootDir src --outDir tests/build --module commonjs --target ES2020 --skipLibCheck --moduleResolution node && node tests/persona-anchor.test.js",
     "test:screen": "tsc src/assistant/screenIntent.ts --rootDir src --outDir tests/build --module commonjs --target ES2020 --skipLibCheck --moduleResolution node && node tests/screen-intent.test.js",
     "test:announce": "tsc src/features/Announcement.ts --rootDir src --outDir tests/build --module commonjs --target ES2020 --skipLibCheck --moduleResolution node && node tests/announcement.test.js",
+    "test:model-switch": "tsc src/features/modelSwitch/QuickSwitch.ts --rootDir src --outDir tests/build --module commonjs --target ES2020 --skipLibCheck --moduleResolution node && node tests/model-switch.test.js",
     "test": "node scripts/test-all.mjs"
   },
   "dependencies": {

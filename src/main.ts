@@ -67,6 +67,12 @@ import {
 import { startHourlyChime, stopHourlyChime, formatQuietRange } from "./features/hourly/HourlyChime";
 import { mountHandAxisControls } from "./live2d/psd/HandAxisPicker";
 import { buildHourlyQuietMenuItems } from "./features/hourly/HourlyQuietRows";
+import {
+  QuickSwitchController,
+  normalizeQuickSwitchSettings,
+  type QuickSwitchSettings,
+} from "./features/modelSwitch/QuickSwitch";
+import { buildQuickSwitchConfigItems } from "./features/modelSwitch/QuickSwitchRows";
 import { listModels, listImageModels, PROVIDERS, getUsageStats, resetUsageStats, chatStream, pickDefaultChatModel, probeChatConnection } from "./assistant/AssistantClient";
 import { lifeRuntime } from "./assistant/lifeRuntime";
 import { clampGreetInterval, greetIntervalMs, greetingAnchorAfterReset, hasGreetingIntervalElapsed, nextGreetingDueAt } from "./assistant/greetingSchedule";
@@ -442,6 +448,10 @@ let currentModel: { type: "import" | "manifest" | "live2d"; name?: string } = {
   type: "manifest",
   name: "",
 };
+// 右键「👚 快速切换」菜单渲染前刷新：内置模型顺序来自 manifest，导入模型来自 models 目录。
+let quickSwitchBuiltinModels: string[] = [];
+let quickSwitchImportedModels: string[] = [];
+let quickSwitchController: QuickSwitchController | null = null;
 // 动作试玩面板：选完动作后隐藏，等左键点击恢复
 let actionDebugHidden = false;
 
@@ -1162,6 +1172,199 @@ async function doReloadView() {
   applyModelProfile();
 }
 
+/**
+ * 切换模型（右键快速切换、定时轮换、控制面板模型操作共用的入口）。
+ * 手动切换和定时切换用的是同一套加载/恢复参数逻辑；区别只在提示文案。
+ */
+async function switchModel(
+  kind: "manifest" | "import",
+  name: string,
+  opts?: { quiet?: boolean },
+): Promise<boolean> {
+  const builtin = kind === "manifest";
+  const label = name.replace(/\.psd$/i, "");
+  const same = builtin
+    ? currentModel.type === "manifest" && currentModel.name === name
+    : currentModel.type === "import" && currentModel.name === name;
+  if (same) {
+    if (!opts?.quiet) toast(`已经是当前模型：${label}`, "info");
+    return true;
+  }
+  try {
+    if (builtin) {
+      localStorage.setItem(BUILTIN_KEY, name);
+      localStorage.removeItem(PSD_KEY);
+    } else {
+      localStorage.setItem(PSD_KEY, name);
+    }
+    resetBoundsOnModelSwitch();
+    await reloadView();
+    if (!opts?.quiet) {
+      toast(builtin ? `已切换到内置模型 ${label}` : `已切换到 ${label}`);
+    }
+    return true;
+  } catch (e) {
+    toast(`切换模型失败：${e instanceof Error ? e.message : String(e)}`, "warn");
+    return false;
+  }
+}
+
+interface ImportedPackageEvent {
+  imported?: string[];
+  skipped?: string[];
+  config?: {
+    modelProfiles?: Record<string, unknown>;
+    modelParams?: Record<string, unknown>;
+    modelAuto?: Record<string, unknown>;
+    modelScales?: Record<string, unknown>;
+    boundsPaddings?: Record<string, unknown>;
+    boundsCorners?: Record<string, unknown>;
+  };
+  persona?: {
+    personaFields?: Record<string, unknown>;
+    personaFree?: unknown;
+    nickname?: unknown;
+  } | null;
+  appliedPersona?: boolean;
+  switchTo?: string | null;
+}
+
+function finiteOrNull(v: unknown): number | null {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function importedPadding(v: unknown): BoundsPadding | null {
+  if (!v || typeof v !== "object") return null;
+  const o = v as Record<string, unknown>;
+  const left = finiteOrNull(o.left);
+  const right = finiteOrNull(o.right);
+  const top = finiteOrNull(o.top);
+  const bottom = finiteOrNull(o.bottom);
+  if (left === null || right === null || top === null || bottom === null) return null;
+  return { left, right, top, bottom };
+}
+
+/**
+ * 控制面板导入模型整合包后由 Rust 发来事件：把包内配置应用到当前 settings
+ * （只应用实际写入的模型；同名被跳过的模型不动本地配置），可选恢复当前人设。
+ */
+async function applyImportedModelPackage(p: ImportedPackageEvent): Promise<void> {
+  if (!p) return;
+  settings = loadSettings();
+  const imported = Array.isArray(p.imported) ? p.imported.filter((x): x is string => typeof x === "string") : [];
+  const cfg = p.config || {};
+  for (const name of imported) {
+    const rawProfile = cfg.modelProfiles?.[name];
+    const fromProfile = rawProfile && typeof rawProfile === "object" ? (rawProfile as Record<string, unknown>) : null;
+    // 优先用完整快照；旧数据没有快照时回退到三张 per-model 表。
+    const scaleRaw = finiteOrNull(fromProfile?.scale ?? cfg.modelScales?.[name]);
+    const scale = scaleRaw === null ? null : Math.max(0.2, Math.min(2, scaleRaw));
+    const padding = importedPadding(fromProfile?.padding ?? cfg.boundsPaddings?.[name]);
+    const cornerRaw = finiteOrNull(fromProfile?.corner ?? cfg.boundsCorners?.[name]);
+    const hasScale = scale !== null;
+    const corner = cornerRaw === null ? null : Math.max(0, Math.min(400, Math.round(cornerRaw)));
+    if (hasScale || padding || corner !== null) {
+      const profile: { scale?: number; padding?: BoundsPadding; corner?: number } = {};
+      if (hasScale) {
+        profile.scale = scale as number;
+        settings.modelScales[name] = scale as number;
+      } else {
+        delete settings.modelScales[name];
+      }
+      if (padding) {
+        profile.padding = padding;
+        settings.boundsPaddings[name] = { ...padding };
+      } else {
+        delete settings.boundsPaddings[name];
+      }
+      if (corner !== null) {
+        profile.corner = corner;
+        settings.boundsCorners[name] = corner;
+      } else {
+        delete settings.boundsCorners[name];
+      }
+      settings.modelProfiles[name] = profile;
+    } else {
+      delete settings.modelProfiles[name];
+      delete settings.modelScales[name];
+      delete settings.boundsPaddings[name];
+      delete settings.boundsCorners[name];
+    }
+
+    const rawParams = cfg.modelParams?.[name];
+    if (rawParams && typeof rawParams === "object") {
+      const clean: Record<string, number> = {};
+      for (const [k, v] of Object.entries(rawParams as Record<string, unknown>)) {
+        if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+        const n = finiteOrNull(v);
+        if (n !== null) clean[k] = n;
+      }
+      settings.modelParams[name] = clean;
+    } else {
+      delete settings.modelParams[name];
+    }
+
+    const rawAuto = cfg.modelAuto?.[name];
+    if (rawAuto && typeof rawAuto === "object") {
+      const clean: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(rawAuto as Record<string, unknown>)) {
+        if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+        if (typeof v === "boolean") clean[k] = v;
+      }
+      settings.modelAuto[name] = clean;
+    } else {
+      delete settings.modelAuto[name];
+    }
+  }
+
+  if (p.appliedPersona && p.persona) {
+    const f = p.persona.personaFields && typeof p.persona.personaFields === "object"
+      ? p.persona.personaFields
+      : {};
+    settings.assistant.personaFields = {
+      name: String(f.name ?? ""),
+      age: String(f.age ?? ""),
+      identity: String(f.identity ?? ""),
+      world: String(f.world ?? ""),
+      desire: String(f.desire ?? ""),
+      traits: String(f.traits ?? ""),
+      speech: String(f.speech ?? ""),
+      catchphrase: String(f.catchphrase ?? ""),
+      emoji: String(f.emoji ?? ""),
+    };
+    settings.assistant.personaFree = String(p.persona.personaFree ?? "");
+    settings.assistant.nickname = String(p.persona.nickname ?? "");
+    settings.assistant.personaInitialized = true;
+    settings.assistant.persona = composePersona(settings.assistant);
+  }
+
+  saveSettingsRaw(settings);
+  schedulePanelSync();
+
+  const target = typeof p.switchTo === "string" && imported.includes(p.switchTo) ? p.switchTo : "";
+  const currentReplaced =
+    currentModel.type === "import" && !!currentModel.name && imported.includes(currentModel.name);
+  if (target) {
+    if (currentModel.type === "import" && currentModel.name === target) {
+      // 勾了“导入后切换”，而目标正好是当前模型：switchModel 会把它当“已是当前”不重载，
+      // 但这次可能刚覆盖了同名模型/配置，必须重新加载一次才能看到新内容。
+      await reloadView();
+    } else {
+      await switchModel("import", target);
+    }
+    if (p.appliedPersona) toast("已恢复当前人设");
+  } else if (currentReplaced) {
+    await reloadView();
+  }
+  if (!target) {
+    const bits: string[] = [];
+    if (imported.length) bits.push(`${imported.length} 个模型的配置`);
+    if (p.appliedPersona) bits.push("当前人设");
+    if (bits.length) toast(`整合包已生效：${bits.join(" + ")}`);
+  }
+}
+
 // WebGL 上下文丢失（驱动重置 / 休眠唤醒 / 远程桌面）时模型会整块消失但 UI 还在，
 // 且没有任何自愈路径 —— 只能换模型或重启。这里自动重建一次。
 document.addEventListener("petra:webgl-lost", () => {
@@ -1764,6 +1967,13 @@ async function boot() {
     void reloadView().then(() => pushPanelState());
     toast(`已导入并切换到 ${name.replace(/\.psd$/i, "")}`);
   });
+  // 控制面板导入模型整合包：PSD 文件已由 Rust 写到 models 目录，这里应用配置/人设并按需切换
+  void listen<ImportedPackageEvent>("panel:model-package-imported", (e) => {
+    void applyImportedModelPackage(e.payload || {}).catch((err) => {
+      console.error("控制面板：应用模型整合包失败", err);
+      toast(`应用整合包失败：${err instanceof Error ? err.message : String(err)}`, "warn");
+    });
+  });
   // 面板服务起来了（可能是托盘/调试自启动起来的）→ 补推一次当前设置
   void listen("panel:ready", () => {
     panelEverOpened = true;
@@ -1835,6 +2045,18 @@ async function boot() {
   );
   setupReminder();
   await initFeatures();
+
+  // 定时模型切换：配置保存在 settings.quickSwitch；启动/重启后保留开关/间隔/顺序并重新开始计时。
+  // 只从 list_models 的已导入模型里选，绝不自动切到内置模型。
+  quickSwitchController?.stop();
+  quickSwitchController = new QuickSwitchController({
+    getConfig: () => settings.quickSwitch,
+    listImported: () => invoke<string[]>("list_models"),
+    current: () => currentModel,
+    switchToImported: (name) => switchModel("import", name, { quiet: true }),
+    notify: (message, kind) => toast(message, kind),
+  });
+  quickSwitchController.sync(true);
 
   setupContextMenu(
     () => buildCompactMenu(engine),
@@ -2585,6 +2807,8 @@ async function onMenuOpen() {
   } catch {
     topmostCache = false;
   }
+  // 右键「👚 快速切换」的模型列表：每次打开菜单都取最新的导入列表与内置 manifest
+  await refreshQuickSwitchModels();
   requestInteractionRegionSync(true);
 }
 
@@ -3447,6 +3671,108 @@ function nudgeLyricOffset(deltaMs: number): void {
   toast(deltaMs === 0 ? "歌词同步已复位（本首）" : `歌词同步：${fmtLyricOffset(v)}，本首记住`);
 }
 
+/** 右键「👚 快速切换」：内置模型列表（manifest 的 files，兼容单 file / active） */
+async function quickSwitchBuiltinNames(): Promise<string[]> {
+  try {
+    const m = await invoke<string>("read_model_manifest")
+      .then((s) => JSON.parse(s as string))
+      .catch(() => null);
+    if (m?.type === "psd" && Array.isArray(m.files) && m.files.length) {
+      return m.files.filter((f: unknown): f is string => typeof f === "string" && f.length > 0);
+    }
+    if (m?.type === "psd" && typeof m.file === "string" && m.file) return [m.file];
+    if (typeof m?.active === "string" && m.active) return [m.active];
+  } catch {
+    /* 无 manifest */
+  }
+  return [];
+}
+
+/** 菜单打开前刷新：内置在前、已导入在后 */
+async function refreshQuickSwitchModels(): Promise<void> {
+  try {
+    const list = await invoke<string[]>("list_models");
+    quickSwitchImportedModels = Array.isArray(list) ? list : [];
+  } catch {
+    quickSwitchImportedModels = [];
+  }
+  quickSwitchBuiltinModels = await quickSwitchBuiltinNames();
+}
+
+/** 改快速切换配置：写设置、同步定时器、提示；切顺序不会重置正在跑的倒计时。 */
+function applyQuickSwitchPatch(patch: Partial<QuickSwitchSettings>): void {
+  const prev = settings.quickSwitch;
+  const next = normalizeQuickSwitchSettings({ ...prev, ...patch });
+  settings.quickSwitch = next;
+  saveSettings(settings);
+  const timingChanged =
+    prev.timerEnabled !== next.timerEnabled ||
+    prev.intervalValue !== next.intervalValue ||
+    prev.intervalUnit !== next.intervalUnit;
+  if (timingChanged) {
+    quickSwitchController?.sync(true);
+    if (prev.timerEnabled !== next.timerEnabled) {
+      toast(
+        next.timerEnabled
+          ? `定时切换已开启：每 ${next.intervalValue} ${next.intervalUnit === "hours" ? "小时" : "分钟"}`
+          : "定时切换已关闭",
+        "info",
+      );
+    }
+  } else if (prev.order !== next.order) {
+    // 顺序只影响下一次到点选谁：不重置倒计时（控制器下次 tick 直接读最新设置）。
+    quickSwitchController?.sync(false);
+    toast(`切换顺序：${next.order === "random" ? "随机" : "顺序"}`, "info");
+  }
+}
+
+/**
+ * 右键菜单里的「👚 快速切换」：
+ *   配置（定时切换 / 时间设定 / 切换顺序）
+ *   内置模型（按 manifest 顺序）
+ *   已导入模型（按 list_models 顺序）
+ * 只挂在右键精简菜单；定时器永远只从「已导入」里选，内置模型只能手动点。
+ */
+function buildQuickSwitchMenu(): MenuItemSpec {
+  const models: MenuItemSpec[] = [];
+  for (const f of quickSwitchBuiltinModels) {
+    const active = currentModel.type === "manifest" && currentModel.name === f;
+    models.push({
+      id: `qs-model-builtin:${f}`,
+      label: `内置 · ${f.replace(/\.psd$/i, "")}`,
+      state: active ? "使用中" : undefined,
+      onPick: () => void switchModel("manifest", f),
+    });
+  }
+  for (const m of quickSwitchImportedModels) {
+    const active = currentModel.type === "import" && currentModel.name === m;
+    models.push({
+      id: `qs-model-import:${m}`,
+      label: `已导入 · ${m.replace(/\.psd$/i, "")}`,
+      state: active ? "使用中" : undefined,
+      onPick: () => void switchModel("import", m),
+    });
+  }
+  if (!models.length) {
+    models.push({ id: "qs-model-empty", label: "（暂无可用模型）", hint: true });
+  }
+  return {
+    id: "quick-switch",
+    label: "👚 快速切换",
+    submenu: [
+      {
+        id: "quick-switch-config",
+        label: "配置",
+        submenu: buildQuickSwitchConfigItems(
+          () => settings.quickSwitch,
+          (patch) => applyQuickSwitchPatch(patch),
+        ),
+      },
+      ...models,
+    ],
+  };
+}
+
 function buildMenu(engine: BehaviorEngine, opts?: { ignoreIdle?: boolean }): MenuItemSpec[] {
   // 待机模式下：菜单只保留"待机模式 开/关"这一条，其余内容一律不显示。
   // 控制面板例外（ignoreIdle）：它是「功能清单」，睡着时也得能把人叫醒之外的项都点得到。
@@ -3977,6 +4303,7 @@ function buildCompactMenu(engine: BehaviorEngine): MenuItemSpec[] {
       onPick: () => item.onClick(),
     })),
     { id: "sep", separator: true },
+    buildQuickSwitchMenu(),
     {
       id: "open-control-panel",
       label: "⚙️ 控制面板",
@@ -5146,18 +5473,9 @@ async function handlePanelModelAction(id: string): Promise<void> {
   if (!file) return;
   try {
     if (kind === "builtin") {
-      const changed = !(currentModel.type === "manifest" && currentModel.name === file);
-      localStorage.setItem(BUILTIN_KEY, file);
-      localStorage.removeItem(PSD_KEY);
-      if (changed) resetBoundsOnModelSwitch();
-      await reloadView();
-      toast(`已切换到内置模型 ${file.replace(/\.psd$/i, "")}`);
+      await switchModel("manifest", file);
     } else if (kind === "imported") {
-      const changed = !(currentModel.type === "import" && currentModel.name === file);
-      localStorage.setItem(PSD_KEY, file);
-      if (changed) resetBoundsOnModelSwitch();
-      await reloadView();
-      toast(`已切换到 ${file.replace(/\.psd$/i, "")}`);
+      await switchModel("import", file);
     } else if (kind === "delete") {
       if (currentModel.type === "import" && currentModel.name === file) {
         // 正在用的模型不能直接删：先退回内置，再删文件（与内置面板同一套顺序）
@@ -7286,19 +7604,6 @@ registerMinesweeperGame();
 registerGomokuGame();
 
 void boot();
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 

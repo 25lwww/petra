@@ -4,6 +4,11 @@ import {
   findBuiltinPersona,
   isPersonaBlank,
 } from "../assistant/builtinPersonas";
+import {
+  DEFAULT_QUICK_SWITCH,
+  normalizeQuickSwitchSettings,
+  type QuickSwitchSettings,
+} from "../features/modelSwitch/QuickSwitch";
 
 const KEY = "live2d-pet-settings";
 
@@ -218,6 +223,8 @@ export interface Settings {
   gameMusicVolume: number;
   activity: ActivityLevel;
   mouseTrack: boolean;
+  /** 右键「👚 快速切换 → 配置」：定时轮换（只切已导入模型）、间隔与顺序 */
+  quickSwitch: QuickSwitchSettings;
   idleMode: boolean;
   /** 全屏应用（游戏/视频）时的行为；在控制面板「外观 → 行为」里设置，改完立即生效 */
   fullscreen: {
@@ -405,6 +412,7 @@ const DEFAULTS: Settings = {
   gameMusicVolume: 0.18,
   activity: "low",
   mouseTrack: false,
+  quickSwitch: { ...DEFAULT_QUICK_SWITCH },
   idleMode: false,
   fullscreen: { autoHide: true, dndOnlySound: true, reduceResources: true },
   modelScale: 1,
@@ -601,6 +609,7 @@ export function loadSettings(): Settings {
       },
       diary: { ...DEFAULTS.diary, ...(parsed.diary ?? {}) },
       dailyCard: { ...DEFAULTS.dailyCard, ...(parsed.dailyCard ?? {}) },
+      quickSwitch: normalizeQuickSwitchSettings(parsed.quickSwitch),
       tts: {
         ...DEFAULTS.tts,
         ...(parsed.tts ?? {}),

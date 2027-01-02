@@ -231,6 +231,16 @@ html[data-theme="dark"] .navbar{
 .modal-title{font-size:15px; font-weight:600; color:var(--txt)}
 .modal-line{font-size:13px; line-height:1.7; color:var(--txt2)}
 .modal-box .btn{align-self:flex-end; margin-top:4px}
+.pkg-check{
+  display:flex; align-items:flex-start; gap:9px; margin-top:2px; padding:9px 10px;
+  border:1px solid var(--line); border-radius:11px; background:var(--brand-soft);
+  font-size:13px; line-height:1.55; color:var(--txt); cursor:pointer;
+}
+.pkg-check input{flex:none; width:16px; height:16px; margin:1px 0 0; accent-color:var(--brand)}
+.pkg-check span{display:flex; flex-direction:column; gap:2px; min-width:0}
+.pkg-check b{font-weight:600}
+.pkg-check small{font-size:12px; line-height:1.6; color:var(--txt3)}
+.pkg-check:has(input:disabled){opacity:.58; cursor:default}
 .gen-wall{display:grid; grid-template-columns:repeat(auto-fill,minmax(110px,1fr)); gap:10px}
 .gen-cell{
   display:flex; flex-direction:column; gap:4px; padding:6px; border-radius:12px; cursor:pointer;
@@ -2510,7 +2520,23 @@ code{font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var
     card.appendChild(fileInput);
     const impBtn = el("button", "btn btn-primary btn-sm", "＋ 导入 PSD 模型");
     impBtn.onclick = () => fileInput.click();
-    btns.appendChild(impBtn);
+    const packageInput = document.createElement("input");
+    packageInput.type = "file";
+    packageInput.accept = ".zip,application/zip";
+    packageInput.style.display = "none";
+    packageInput.onchange = () => {
+      const f = packageInput.files && packageInput.files[0];
+      packageInput.value = "";
+      if (f) void chooseModelPackage(f);
+    };
+    card.appendChild(packageInput);
+    const packageBtn = el("button", "btn btn-sm", "＋ 导入模型整合包");
+    packageBtn.title = "从 Petra 模型整合包 (.zip) 导入模型和配置";
+    packageBtn.onclick = () => packageInput.click();
+    const exportBtn = el("button", "btn btn-sm", "导出配置");
+    exportBtn.title = "把所有已导入模型及配置打包成 zip";
+    exportBtn.onclick = () => void showExportConfigDialog();
+    btns.append(impBtn, packageBtn, exportBtn);
     if (cur.type === "import" && cur.name) {
       const delBtn = el("button", "btn btn-danger btn-sm", "删除当前模型");
       delBtn.onclick = () => {
@@ -2556,6 +2582,252 @@ code{font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var
     } catch (e) {
       toast("导入失败：" + e.message, "err");
     }
+  }
+
+  /** 时间戳文件名：20270102-1315 */
+  function panelStamp(d = new Date()) {
+    const p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+  }
+
+  /** 触发浏览器下载（导出配置用） */
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      a.remove();
+      URL.revokeObjectURL(url);
+    }, 1500);
+  }
+
+  /** 弹窗里的复选行 */
+  function pkgCheck(labelText, desc, checked = false, disabled = false) {
+    const label = el("label", "pkg-check");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = checked;
+    cb.disabled = disabled;
+    const body = el("span");
+    body.appendChild(el("b", null, labelText));
+    if (desc) body.appendChild(el("small", null, desc));
+    label.append(cb, body);
+    return { label, cb };
+  }
+
+  /** 导出配置：先询问是否包含当前人设，再由 Rust 打包所有已导入 PSD/配置并下载 zip */
+  async function showExportConfigDialog() {
+    await refresh(true);
+    const imported = (state.meta.models && state.meta.models.imported) || [];
+    if (!imported.length) {
+      toast("还没有已导入的模型，无法导出配置", "err");
+      return;
+    }
+    const mask = el("div", "modal-mask");
+    const box = el("div", "modal-box");
+    box.style.maxWidth = "480px";
+    box.style.maxHeight = "82vh";
+    box.style.overflowY = "auto";
+    box.appendChild(el("div", "modal-title", "导出模型整合包"));
+    box.appendChild(
+      el(
+        "div",
+        "modal-line",
+        `将把所有已导入的 ${imported.length} 个模型（不含内置模型）以及每个模型的大小、边界、圆角、模型调节高级参数和自动行为设置打包成不加密的 zip，之后可用「＋ 导入模型整合包」导入。`,
+      ),
+    );
+    const persona = pkgCheck(
+      "包含人设参数",
+      "只包含当前生效人设的结构化字段、自由补充和称呼；不包含 API Key、接口地址/模型名、人设预设列表和聊天记录。",
+    );
+    box.appendChild(persona.label);
+
+    const actions = el("div", "btn-row");
+    actions.style.justifyContent = "flex-end";
+    const cancel = el("button", "btn btn-sm", "取消");
+    cancel.onclick = () => mask.remove();
+    const ok = el("button", "btn btn-primary btn-sm", "导出");
+    ok.onclick = async () => {
+      ok.disabled = true;
+      ok.textContent = "正在打包…";
+      try {
+        const s = state.settings || {};
+        const pick = (key) => {
+          const src = s[key];
+          const out = {};
+          if (src && typeof src === "object") {
+            for (const name of imported) {
+              if (Object.prototype.hasOwnProperty.call(src, name)) out[name] = src[name];
+            }
+          }
+          return out;
+        };
+        const includePersona = persona.cb.checked;
+        const payload = {
+          includePersona,
+          config: {
+            modelProfiles: pick("modelProfiles"),
+            modelParams: pick("modelParams"),
+            modelAuto: pick("modelAuto"),
+            modelScales: pick("modelScales"),
+            boundsPaddings: pick("boundsPaddings"),
+            boundsCorners: pick("boundsCorners"),
+          },
+          persona: includePersona
+            ? {
+                personaFields: { ...(s.assistant && s.assistant.personaFields ? s.assistant.personaFields : {}) },
+                personaFree: (s.assistant && s.assistant.personaFree) || "",
+                nickname: (s.assistant && s.assistant.nickname) || "",
+                personaInitialized: true,
+              }
+            : null,
+        };
+        const res = await fetch("/api/model-package/export", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-panel-token": TOKEN },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.error || "HTTP " + res.status);
+        }
+        const blob = await res.blob();
+        downloadBlob(blob, `Petra-模型整合包-${panelStamp()}.zip`);
+        mask.remove();
+        toast(`已导出 ${imported.length} 个模型的整合包` + (includePersona ? "（含当前人设）" : ""));
+      } catch (e) {
+        toast("导出失败：" + e.message, "err");
+        ok.disabled = false;
+        ok.textContent = "导出";
+      }
+    };
+    actions.append(cancel, ok);
+    box.appendChild(actions);
+    mask.appendChild(box);
+    mask.addEventListener("click", (e) => { if (e.target === mask) mask.remove(); });
+    document.body.appendChild(mask);
+  }
+
+  /** 选择 zip 后先只读检查，再弹出确认框决定覆盖/切换/恢复人设 */
+  async function chooseModelPackage(file) {
+    if (!/\.zip$/i.test(file.name)) {
+      toast("只支持 .zip 模型整合包", "err");
+      return;
+    }
+    toast(`正在检查 ${file.name}…`);
+    try {
+      const bytes = await file.arrayBuffer();
+      const res = await fetch("/api/model-package/inspect", {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream", "x-panel-token": TOKEN },
+        body: bytes,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) throw new Error(data.error || "HTTP " + res.status);
+      showModelPackageDialog(file, bytes, data.package || {});
+    } catch (e) {
+      toast("读取整合包失败：" + e.message, "err");
+    }
+  }
+
+  function showModelPackageDialog(file, bytes, info) {
+    const models = info.models || [];
+    const conflicts = info.conflicts || [];
+    const mask = el("div", "modal-mask");
+    const box = el("div", "modal-box");
+    box.style.maxWidth = "520px";
+    box.style.maxHeight = "84vh";
+    box.style.overflowY = "auto";
+    box.appendChild(el("div", "modal-title", "导入模型整合包"));
+    const fileLine = el("div", "modal-line", `文件：${file.name}`);
+    fileLine.style.wordBreak = "break-all";
+    box.appendChild(fileLine);
+    const namesLine = el("div", "modal-line", `包含 ${models.length} 个模型：${models.map((x) => x.name.replace(/\.psd$/i, "")).join("、")}`);
+    namesLine.style.wordBreak = "break-all";
+    box.appendChild(namesLine);
+    if (info.appVersion || info.createdAt) {
+      box.appendChild(el("div", "modal-line", `${info.appVersion ? "由 Petra " + info.appVersion + " 导出" : "导出" }${info.createdAt ? " · " + info.createdAt.replace("T", " ").slice(0, 19) : ""}`));
+    }
+
+    const overwrite = pkgCheck(
+      `覆盖同名模型（${conflicts.length} 个）`,
+      conflicts.length
+        ? "不勾选时跳过这些模型，本地模型文件和配置保持不变；勾选后模型文件和配置以整合包为准。"
+        : "整合包里没有与现有已导入模型重名的文件。",
+      false,
+      conflicts.length === 0,
+    );
+    box.appendChild(overwrite.label);
+
+    const switchFirst = models[0] ? models[0].name.replace(/\.psd$/i, "") : "";
+    const switchTo = pkgCheck(
+      "导入后切换到模型",
+      switchFirst
+        ? `只切换到本次实际导入的第一个模型（${switchFirst}）；没有实际导入时不切换。`
+        : "整合包里没有模型。",
+      false,
+      models.length === 0,
+    );
+    box.appendChild(switchTo.label);
+
+    let personaBox = null;
+    if (info.hasPersona) {
+      personaBox = pkgCheck(
+        "同时恢复人设参数",
+        "会覆盖当前生效人设的结构化字段、自由补充和称呼；不会动 API Key、接口配置和人设预设列表。",
+      );
+      box.appendChild(personaBox.label);
+    } else {
+      box.appendChild(el("div", "modal-line", "这个整合包不包含人设参数。"));
+    }
+
+    const actions = el("div", "btn-row");
+    actions.style.justifyContent = "flex-end";
+    const cancel = el("button", "btn btn-sm", "取消");
+    cancel.onclick = () => mask.remove();
+    const ok = el("button", "btn btn-primary btn-sm", "导入");
+    ok.onclick = async () => {
+      ok.disabled = true;
+      ok.textContent = "正在导入…";
+      try {
+        const q = new URLSearchParams();
+        q.set("overwrite", overwrite.cb.checked ? "1" : "0");
+        q.set("switch", switchTo.cb.checked ? "1" : "0");
+        q.set("persona", personaBox && personaBox.cb.checked ? "1" : "0");
+        const res = await fetch("/api/model-package/import?" + q.toString(), {
+          method: "POST",
+          headers: { "content-type": "application/octet-stream", "x-panel-token": TOKEN },
+          body: bytes,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) throw new Error(data.error || "HTTP " + res.status);
+        const out = data.outcome || {};
+        const parts = [];
+        if (out.imported && out.imported.length) parts.push(`导入 ${out.imported.length} 个模型`);
+        if (out.skipped && out.skipped.length) parts.push(`跳过 ${out.skipped.length} 个同名模型`);
+        if (out.appliedPersona) parts.push("恢复当前人设");
+        toast(parts.length ? "整合包已处理：" + parts.join("，") : "没有导入内容（同名模型已跳过）", parts.length ? "ok" : "info");
+        mask.remove();
+        if (out.switchTo) {
+          setTimeout(() => { void refreshUntilCurrent(out.switchTo); }, 800);
+        } else {
+          setTimeout(() => { void refresh(true); }, 1000);
+        }
+      } catch (e) {
+        toast("导入失败：" + e.message, "err");
+        ok.disabled = false;
+        ok.textContent = "导入";
+      }
+    };
+    actions.append(cancel, ok);
+    box.appendChild(actions);
+    mask.appendChild(box);
+    mask.addEventListener("click", (e) => { if (e.target === mask) mask.remove(); });
+    document.body.appendChild(mask);
   }
 
   function quickCard() {

@@ -469,8 +469,8 @@ fn handle_conn(mut stream: TcpStream, panel: &Panel) -> std::io::Result<()> {
             headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
         }
     }
-    // 上限 96MB：面板传 PSD 模型时是整份二进制直接 POST 上来的
-    const MAX_BODY: usize = 96 * 1024 * 1024;
+    // 上限 512MB：模型整合包可能同时包含多个 PSD，整份 zip 直接 POST 上来。
+    const MAX_BODY: usize = 512 * 1024 * 1024;
     let len: usize = headers
         .get("content-length")
         .and_then(|v| v.parse().ok())
@@ -482,7 +482,15 @@ fn handle_conn(mut stream: TcpStream, panel: &Panel) -> std::io::Result<()> {
     if !body_bytes.is_empty() {
         reader.read_exact(&mut body_bytes)?;
     }
-    let body = String::from_utf8_lossy(&body_bytes).to_string();
+    // 二进制上传接口不需要把整份 body 再复制成 String（大模型/整合包时能省一半内存）。
+    let body = if matches!(
+        path.as_str(),
+        "/api/import" | "/api/model-package/inspect" | "/api/model-package/import"
+    ) {
+        String::new()
+    } else {
+        String::from_utf8_lossy(&body_bytes).to_string()
+    };
 
     // 首页不校验 token（浏览器导航没法带自定义头）；它本身不含任何数据
     if path == "/" || path == "/index.html" {
@@ -622,6 +630,67 @@ fn handle_conn(mut stream: TcpStream, panel: &Panel) -> std::io::Result<()> {
             let _ = app.emit("panel:model-imported", json!({ "name": file_name }));
             json_resp(&mut stream, 200, json!({"ok": true, "name": file_name}))
         }
+        ("POST", "/api/model-package/export") => {
+            let req: crate::modelpack::ExportRequest = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(e) => {
+                    return json_resp(
+                        &mut stream,
+                        400,
+                        json!({"ok": false, "error": format!("导出请求格式错误：{e}")}),
+                    )
+                }
+            };
+            let Some(app) = APP.get() else {
+                return json_resp(&mut stream, 500, json!({"ok": false, "error": "桌宠已退出"}));
+            };
+            let dir = match crate::models_dir(app) {
+                Ok(d) => d,
+                Err(e) => return json_resp(&mut stream, 500, json!({"ok": false, "error": e})),
+            };
+            match crate::modelpack::export_package(&dir, &req) {
+                Ok(bytes) => binary_resp(&mut stream, 200, "application/zip", &bytes),
+                Err(e) => json_resp(&mut stream, 400, json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", "/api/model-package/inspect") => {
+            let Some(app) = APP.get() else {
+                return json_resp(&mut stream, 500, json!({"ok": false, "error": "桌宠已退出"}));
+            };
+            let dir = match crate::models_dir(app) {
+                Ok(d) => d,
+                Err(e) => return json_resp(&mut stream, 500, json!({"ok": false, "error": e})),
+            };
+            match crate::modelpack::inspect_package(&dir, &body_bytes) {
+                Ok(info) => json_resp(&mut stream, 200, json!({"ok": true, "package": info})),
+                Err(e) => json_resp(&mut stream, 400, json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", "/api/model-package/import") => {
+            let Some(app) = APP.get() else {
+                return json_resp(&mut stream, 500, json!({"ok": false, "error": "桌宠已退出"}));
+            };
+            let dir = match crate::models_dir(app) {
+                Ok(d) => d,
+                Err(e) => return json_resp(&mut stream, 500, json!({"ok": false, "error": e})),
+            };
+            let flag = |key: &str| query.get(key).map(|v| v == "1").unwrap_or(false);
+            match crate::modelpack::import_package(
+                &dir,
+                &body_bytes,
+                flag("overwrite"),
+                flag("persona"),
+                flag("switch"),
+            ) {
+                Ok(outcome) => {
+                    if !outcome.imported.is_empty() || outcome.applied_persona {
+                        let _ = app.emit("panel:model-package-imported", &outcome);
+                    }
+                    json_resp(&mut stream, 200, json!({"ok": true, "outcome": outcome}))
+                }
+                Err(e) => json_resp(&mut stream, 400, json!({"ok": false, "error": e})),
+            }
+        }
         ("GET", "/api/bridge/info") => {
             let Some(app) = APP.get() else {
                 return json_resp(&mut stream, 500, json!({"ok": false, "error": "桌宠已退出"}));
@@ -721,6 +790,22 @@ fn json_resp(stream: &mut TcpStream, status: u16, v: Value) -> std::io::Result<(
         body.as_bytes(),
         false,
     )
+}
+
+/// 返回二进制内容（模型整合包 zip）。浏览器端用 Blob + a[download] 保存。
+fn binary_resp(stream: &mut TcpStream, status: u16, ctype: &str, body: &[u8]) -> std::io::Result<()> {
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        _ => "OK",
+    };
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()
 }
 
 fn respond(

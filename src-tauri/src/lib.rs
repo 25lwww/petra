@@ -117,6 +117,9 @@ mod files;
 // 页面本体是 src-tauri/panel/index.html，用 include_str! 编进二进制。
 mod panel;
 
+// 模型整合包：导出/导入已导入 PSD、每模型配置与可选当前人设（不加密 zip）。
+mod modelpack;
+
 // 唤醒词（KWS）：本地监听 + 命中后 emit petra://wake。模型在 resources/kws。
 mod wake;
 
